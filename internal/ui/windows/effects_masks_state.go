@@ -127,6 +127,9 @@ func (s *StudioState) CreateNewProject(projName, compName string, w, h int, fps 
 	s.WorkStartSig.Set(0)
 	s.WorkEndSig.Set(dur)
 	s.SelectedClipSig.Set("")
+	if s.SelectedMaskID != nil {
+		s.SelectedMaskID.Set("")
+	}
 	s.SelectedNodeSig.Set("")
 	s.InspectNodeOnlySig.Set("")
 	s.SelectedClips = map[string]bool{}
@@ -687,6 +690,9 @@ func (s *StudioState) AddMaskToClip(clipID, shape string) string {
 	s.ExpandedLayers[cl.LayerIndex] = true
 	s.Project.Unlock()
 
+	if s.SelectedMaskID != nil {
+		s.SelectedMaskID.Set(mid)
+	}
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
 	s.EffectsRevSig.Update(func(v int) int { return v + 1 })
 	s.StatusSig.Set("Added " + name)
@@ -697,11 +703,16 @@ func (s *StudioState) AddMaskToClip(clipID, shape string) string {
 // RemoveClipMask deletes a mask from clipID by index.
 func (s *StudioState) RemoveClipMask(clipID string, maskIdx int) {
 	s.PushUndo()
+	var removedID string
 	s.Project.Lock()
 	if cl := s.Project.ClipByID(clipID); cl != nil && maskIdx >= 0 && maskIdx < len(cl.Masks) {
+		removedID = cl.Masks[maskIdx].ID
 		cl.Masks = append(cl.Masks[:maskIdx], cl.Masks[maskIdx+1:]...)
 	}
 	s.Project.Unlock()
+	if removedID != "" && s.SelectedMaskID != nil && s.SelectedMaskID.Peek() == removedID {
+		s.SelectedMaskID.Set("")
+	}
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
 	s.EffectsRevSig.Update(func(v int) int { return v + 1 })
 	s.MarkDirty()

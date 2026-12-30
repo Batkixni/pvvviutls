@@ -419,6 +419,29 @@ func renderInspectorColumn(st *StudioState, clip *engine.Clip, multi bool) {
 		// 3. Dedicated Per-Type Content / Live Plugin Controls
 		renderTypeSpecificInspector(st, clip)
 
+		// 3.5 Dedicated 3D Spatial Transform Controls whenever 3D mode is enabled on this layer!
+		if clip.Is3D {
+			ui.Divider()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				ui.Text("3D Transform").Style(
+					s.FontSize(theme.TextSM),
+					s.FontWeight(theme.WeightSemi),
+					s.TextColor(s.Hex("#38BDF8")),
+				)
+				st.Project.Lock()
+				pz := clip.EnsureParam("pos_z", "Position Z", "", 0, 0, -2, 2, 0.02)
+				rx := clip.EnsureParam("rot_x", "Rotation X", "°", 0, 0, -360, 360, 1)
+				ry := clip.EnsureParam("rot_y", "Rotation Y", "°", 0, 0, -360, 360, 1)
+				rz := clip.EnsureParam("rotation", "Rotation", "°", 0, 0, -3600, 3600, 1)
+				st.Project.Unlock()
+
+				renderClipParamScrub(st, clip, pz)
+				renderClipParamScrub(st, clip, rx)
+				renderClipParamScrub(st, clip, ry)
+				renderClipParamScrubWithLabel(st, clip, rz, "Rotation Z")
+			})
+		}
+
 		// 4. Transform & Remaining Keyframeable Parameters (skip for Plugin layers that render their own grouped params)
 		if clip.Kind != engine.ClipKindPlugin {
 			ui.Divider()
@@ -459,6 +482,12 @@ func renderInspectorColumn(st *StudioState, clip *engine.Clip, multi bool) {
 						"inner_ratio": true, "trim_start": true, "trim_end": true, "trim_offset": true,
 						"color_r": true, "color_g": true, "color_b": true,
 					}
+					if clip.Is3D {
+						dedicatedKeys["pos_z"] = true
+						dedicatedKeys["rot_x"] = true
+						dedicatedKeys["rot_y"] = true
+						dedicatedKeys["rotation"] = true
+					}
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						for i := range clip.Params {
 							p := &clip.Params[i]
@@ -483,8 +512,12 @@ func renderInspectorColumn(st *StudioState, clip *engine.Clip, multi bool) {
 
 // renderClipParamScrub renders a standard Clip ParamSpec with Stopwatch, ‹ › keyframe navigation, and 60Hz interactive drag.
 func renderClipParamScrub(st *StudioState, clip *engine.Clip, prm *engine.ParamSpec) {
+	renderClipParamScrubWithLabel(st, clip, prm, prm.Label)
+}
+
+func renderClipParamScrubWithLabel(st *StudioState, clip *engine.Clip, prm *engine.ParamSpec, label string) {
 	components.ScrubbableInput(components.ScrubbableProps{
-		Label:   prm.Label,
+		Label:   label,
 		Unit:    prm.Unit,
 		Default: prm.Default,
 		Min:     prm.Min,

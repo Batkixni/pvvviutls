@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -63,7 +64,11 @@ func loadTrueTypeFont(family string) *opentype.Font {
 	fontCacheMu.RUnlock()
 
 	var parsed *opentype.Font
-	for _, path := range fontFileCandidates(family) {
+	candidates := fontFileCandidates(family)
+	if sysPath := SystemFontPath(family); sysPath != "" {
+		candidates = append([]string{sysPath}, candidates...)
+	}
+	for _, path := range candidates {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -71,8 +76,21 @@ func loadTrueTypeFont(family string) *opentype.Font {
 		lower := strings.ToLower(path)
 		if strings.HasSuffix(lower, ".ttc") {
 			if col, err := opentype.ParseCollection(raw); err == nil && col.NumFonts() > 0 {
-				if f, err := col.Font(0); err == nil {
-					parsed = f
+				var matched *opentype.Font
+				for i := 0; i < col.NumFonts(); i++ {
+					if f, err := col.Font(i); err == nil {
+						if matched == nil {
+							matched = f
+						}
+						var nbuf sfnt.Buffer
+						if fam, nerr := f.Name(&nbuf, sfnt.NameIDFamily); nerr == nil && strings.EqualFold(strings.TrimSpace(fam), strings.TrimSpace(family)) {
+							matched = f
+							break
+						}
+					}
+				}
+				if matched != nil {
+					parsed = matched
 					break
 				}
 			}

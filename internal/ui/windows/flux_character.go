@@ -320,7 +320,7 @@ func renderCharacterWindow(st *StudioState, win func() *mygo.Window) {
 
 	ui.Column().Style(theme.StyleWindowContainer(vibrant)).Children(func() {
 		components.FluentWindowTitleBar(
-			win, theme.IconText, "Typo",
+			win, theme.IconText, "Typography",
 			func() string { return "" },
 			false, st.CharacterTopSig, nil,
 			func() { st.Manager.SetVisible(WinCharacter, false) },

@@ -62,6 +62,8 @@ type WindowManager struct {
 	visible        map[WindowID]bool
 	extraPreviews  map[WindowID]*mygo.Window
 	nextPreviewIdx int
+	extraNotes     map[WindowID]*mygo.Window
+	nextNotesIdx   int
 	editorEntered  bool
 	layoutPath     string
 	saved          LayoutSnapshot
@@ -84,6 +86,8 @@ func NewWindowManager(state *StudioState) *WindowManager {
 		visible:        make(map[WindowID]bool, 16),
 		extraPreviews:  make(map[WindowID]*mygo.Window),
 		nextPreviewIdx: 2,
+		extraNotes:     make(map[WindowID]*mygo.Window),
+		nextNotesIdx:   1,
 		layoutPath:     layoutPath,
 		saved:          defaultLayout(),
 		stopCh:         make(chan struct{}),
@@ -225,7 +229,7 @@ func (wm *WindowManager) OpenAll() {
 		bindAdaptiveTheme(wm.state)
 		renderFluxWindow(wm.state, func() *mygo.Window { return wm.Window(WinFlux) })
 	})
-	wm.createWindow(WinCharacter, "PVVVIUTLS — Typo", 280, 320, true, func() {
+	wm.createWindow(WinCharacter, "PVVVIUTLS — Typography", 280, 320, true, func() {
 		bindAdaptiveTheme(wm.state)
 		renderCharacterWindow(wm.state, func() *mygo.Window { return wm.Window(WinCharacter) })
 	})
@@ -368,6 +372,64 @@ func (wm *WindowManager) ExtraPreviewCount() int {
 	wm.mu.RLock()
 	defer wm.mu.RUnlock()
 	return len(wm.extraPreviews)
+}
+
+// OpenNewNotesWindow spawns an unlimited independent multi-line Notes window persisted in the project!
+func (wm *WindowManager) OpenNewNotesWindow(noteID string) WindowID {
+	wm.mu.Lock()
+	idx := wm.nextNotesIdx
+	wm.nextNotesIdx++
+	id := WindowID(fmt.Sprintf("notes-%d", idx))
+	wm.mu.Unlock()
+
+	if noteID == "" {
+		noteID = fmt.Sprintf("note-%d", idx)
+	}
+	title := fmt.Sprintf("PVVVIUTLS — Notes %d", idx)
+	label := fmt.Sprintf("Notes %d", idx)
+	topSig := ui.NewSignal(false)
+
+	offset := ((idx - 1) % 6) * 32
+	pos := mygo.Point{X: 180 + offset, Y: 110 + offset}
+
+	var wRef *mygo.Window
+	opts := mygo.WindowOptions{
+		Title:           title,
+		Width:           340,
+		Height:          380,
+		Position:        &pos,
+		MinWidth:        240,
+		MinHeight:       200,
+		BackgroundColor: "#202020",
+		Hidden:          false,
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  int(theme.HeaderHeight),
+		Vibrancy:        wm.state.BackdropSig.Peek(),
+		Content: ui.View(func() {
+			bindAdaptiveTheme(wm.state)
+			renderNotesWindow(wm.state, noteID, label, topSig, func() *mygo.Window { return wRef }, func() {
+				if wRef != nil && !wRef.IsDestroyed() {
+					wRef.Close()
+				}
+			})
+		}),
+	}
+
+	w := mygo.NewWindow(opts)
+	wRef = w
+	_ = w.SetIcon(assets.AppIconPNG)
+	w.OnClose(func(e *mygo.CloseEvent) {
+		wm.mu.Lock()
+		delete(wm.extraNotes, id)
+		wm.mu.Unlock()
+	})
+
+	wm.mu.Lock()
+	wm.extraNotes[id] = w
+	wm.mu.Unlock()
+
+	wm.state.StatusSig.Set("Opened " + label)
+	return id
 }
 
 // HitTestFXDropTarget finds the front-most visible studio window & exact Timeline layer clip
@@ -695,8 +757,11 @@ func (wm *WindowManager) Shutdown() {
 	}
 	wm.quitting = true
 	close(wm.stopCh)
-	extras := make([]*mygo.Window, 0, len(wm.extraPreviews))
+	extras := make([]*mygo.Window, 0, len(wm.extraPreviews)+len(wm.extraNotes))
 	for _, w := range wm.extraPreviews {
+		extras = append(extras, w)
+	}
+	for _, w := range wm.extraNotes {
 		extras = append(extras, w)
 	}
 	wm.mu.Unlock()

@@ -24,7 +24,43 @@ const (
 	gizmoRotate
 	gizmoOrbit3D
 	gizmoPan
+	gizmoMaskVertex
+	gizmoMaskResize
+	gizmoMaskMove
 )
+
+func previewPointInPoly(px, py float32, pts [][2]float32) bool {
+	n := len(pts)
+	if n < 3 {
+		return false
+	}
+	inside := false
+	j := n - 1
+	for i := 0; i < n; i++ {
+		xi, yi := pts[i][0], pts[i][1]
+		xj, yj := pts[j][0], pts[j][1]
+		if ((yi > py) != (yj > py)) && (px < (xj-xi)*(py-yi)/(yj-yi+1e-6)+xi) {
+			inside = !inside
+		}
+		j = i
+	}
+	return inside
+}
+
+func distToSegF32(px, py, ax, ay, bx, by float32) float64 {
+	dx, dy := bx-ax, by-ay
+	l2 := dx*dx + dy*dy
+	if l2 < 1e-6 {
+		return math.Hypot(float64(px-ax), float64(py-ay))
+	}
+	t := ((px-ax)*dx + (py-ay)*dy) / l2
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	return math.Hypot(float64(px-(ax+t*dx)), float64(py-(ay+t*dy)))
+}
 
 func rotatedPt(cx, cy, lx, ly, rotDeg float32) (float32, float32) {
 	rad := float64(rotDeg) * math.Pi / 180.0
@@ -154,23 +190,30 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 	var altBitmap *ui.Bitmap
 
 	var drag struct {
-		mode      previewGizmoMode
-		clipID    string
-		startX    float32
-		startY    float32
-		origPanX  float32
-		origPanY  float32
-		origPosX  float64
-		origPosY  float64
-		origScale float64
-		origRot   float64
-		origRotX  float64
-		origRotY  float64
-		origDist  float64
-		origAngle float64
-		centerX   float32
-		centerY   float32
-		lastRect  ui.Rect
+		mode          previewGizmoMode
+		clipID        string
+		maskID        string
+		maskVertexIdx int
+		maskHandle    int // 0=TL,1=TR,2=BL,3=BR,4=L,5=R,6=T,7=B
+		startX        float32
+		startY        float32
+		origPanX      float32
+		origPanY      float32
+		origPosX      float64
+		origPosY      float64
+		origScale     float64
+		origRot       float64
+		origRotX      float64
+		origRotY      float64
+		origDist      float64
+		origAngle     float64
+		origMaskX     float64
+		origMaskY     float64
+		origMaskW     float64
+		origMaskH     float64
+		centerX       float32
+		centerY       float32
+		lastRect      ui.Rect
 	}
 
 	ui.Box().Style(theme.StyleFill, s.Overflow(s.Clip)).Children(func() {
@@ -248,6 +291,42 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 
 			switch ev.Kind {
 			case ui.PointerPress:
+				// Right-click on a Mask Path vertex removes that vertex (when > 3 vertices remain).
+				if ev.Button == 1 {
+					selID := st.SelectedClipSig.Peek()
+					selMaskID := st.SelectedMaskID.Peek()
+					st.Project.Lock()
+					sel := st.Project.ClipByID(selID)
+					if sel != nil && sel.ContainsFrame(frame) && len(sel.Masks) > 0 {
+						lf := frame - sel.StartFrame
+						minD := min(dst.W, dst.H)
+						for mi := range sel.Masks {
+							mk := &sel.Masks[mi]
+							if mk.Mode == engine.MaskNone || mk.Shape != "path" || len(mk.Points) <= 3 {
+								continue
+							}
+							if selMaskID != "" && mk.ID != selMaskID {
+								continue
+							}
+							mx := dst.X + dst.W*0.5 + float32(engine.EvalParam(mk.Param("pos_x"), lf))*dst.W*0.5
+							my := dst.Y + dst.H*0.5 + float32(engine.EvalParam(mk.Param("pos_y"), lf))*dst.H*0.5
+							for pi, pt := range mk.Points {
+								vx := mx + float32(pt[0])*minD
+								vy := my + float32(pt[1])*minD
+								if math.Hypot(float64(wx-vx), float64(wy-vy)) <= 14 {
+									mk.Points = append(mk.Points[:pi], mk.Points[pi+1:]...)
+									st.Project.Unlock()
+									st.StatusSig.Set("Removed mask path vertex")
+									st.MarkDirty()
+									return
+								}
+							}
+						}
+					}
+					st.Project.Unlock()
+					return
+				}
+
 				if ev.Button != 0 {
 					return
 				}
@@ -272,8 +351,182 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 				}
 
 				selID := st.SelectedClipSig.Peek()
+				selMaskID := st.SelectedMaskID.Peek()
 				st.Project.RLock()
 				sel := st.Project.ClipByID(selID)
+
+				// 0. HIGHEST PRIORITY: Direct Mask Path / Box / Handle manipulation in Preview!
+				// When a mask is selected, its vertices, handles, and interior ALWAYS take priority
+				// over moving/scaling the underlying layer.
+				if sel != nil && sel.ContainsFrame(frame) && len(sel.Masks) > 0 {
+					lf := frame - sel.StartFrame
+					minD := max(1, min(dst.W, dst.H))
+
+					// Check selected mask first, then remaining active masks (for direct handle grabs)
+					order := make([]int, 0, len(sel.Masks))
+					for mi := range sel.Masks {
+						if sel.Masks[mi].ID == selMaskID {
+							order = append(order, mi)
+						}
+					}
+					for mi := range sel.Masks {
+						if sel.Masks[mi].ID != selMaskID {
+							order = append(order, mi)
+						}
+					}
+
+					for _, mi := range order {
+						mk := &sel.Masks[mi]
+						if mk.Mode == engine.MaskNone {
+							continue
+						}
+						isSelectedMask := mk.ID == selMaskID
+						mpx := engine.EvalParam(mk.Param("pos_x"), lf)
+						mpy := engine.EvalParam(mk.Param("pos_y"), lf)
+						mpw := engine.EvalParam(mk.Param("width"), lf)
+						mph := engine.EvalParam(mk.Param("height"), lf)
+						mx := dst.X + dst.W*0.5 + float32(mpx)*dst.W*0.5
+						my := dst.Y + dst.H*0.5 + float32(mpy)*dst.H*0.5
+						mw := max(4, float32(mpw)*dst.W*0.5)
+						mh := max(4, float32(mph)*dst.H*0.5)
+
+						if mk.Shape == "path" {
+							// 0a. Path vertex hit test (always active, prioritized for selected mask)
+							for pi, pt := range mk.Points {
+								vx := mx + float32(pt[0])*minD
+								vy := my + float32(pt[1])*minD
+								if math.Hypot(float64(wx-vx), float64(wy-vy)) <= 14 {
+									mid := mk.ID
+									st.Project.RUnlock()
+									st.SelectedMaskID.Set(mid)
+									drag.mode = gizmoMaskVertex
+									drag.clipID = sel.ID
+									drag.maskID = mid
+									drag.maskVertexIdx = pi
+									drag.startX, drag.startY = wx, wy
+									drag.origMaskX, drag.origMaskY = mpx, mpy
+									st.BeginInteractiveDrag()
+									return
+								}
+							}
+							// 0b. Shift+Click on selected path mask inserts a new vertex along the nearest edge!
+							if isSelectedMask && ev.Mods&ui.Shift != 0 && len(mk.Points) >= 2 {
+								mid := mk.ID
+								nx := float64((wx - mx) / minD)
+								ny := float64((wy - my) / minD)
+								bestIdx := len(mk.Points)
+								bestDist := 1e9
+								for pi := range mk.Points {
+									pj := (pi + 1) % len(mk.Points)
+									ax := mx + float32(mk.Points[pi][0])*minD
+									ay := my + float32(mk.Points[pi][1])*minD
+									bx := mx + float32(mk.Points[pj][0])*minD
+									by := my + float32(mk.Points[pj][1])*minD
+									d := distToSegF32(wx, wy, ax, ay, bx, by)
+									if d < bestDist {
+										bestDist = d
+										bestIdx = pi + 1
+									}
+								}
+								st.Project.RUnlock()
+								st.BeginInteractiveDrag()
+								st.Project.Lock()
+								if cl := st.Project.ClipByID(sel.ID); cl != nil {
+									for k := range cl.Masks {
+										if cl.Masks[k].ID == mid {
+											pts := cl.Masks[k].Points
+											if bestIdx >= len(pts) {
+												pts = append(pts, [2]float64{nx, ny})
+												bestIdx = len(pts) - 1
+											} else {
+												pts = append(pts[:bestIdx], append([][2]float64{{nx, ny}}, pts[bestIdx:]...)...)
+											}
+											cl.Masks[k].Points = pts
+											break
+										}
+									}
+								}
+								st.Project.Unlock()
+								drag.mode = gizmoMaskVertex
+								drag.clipID = sel.ID
+								drag.maskID = mid
+								drag.maskVertexIdx = bestIdx
+								drag.startX, drag.startY = wx, wy
+								st.MarkInteractiveDirty()
+								return
+							}
+							// 0c. Clicking inside the selected path polygon drags the whole mask position!
+							if isSelectedMask && len(mk.Points) >= 3 {
+								spts := make([][2]float32, len(mk.Points))
+								for pi, pt := range mk.Points {
+									spts[pi] = [2]float32{mx + float32(pt[0])*minD, my + float32(pt[1])*minD}
+								}
+								if previewPointInPoly(wx, wy, spts) {
+									mid := mk.ID
+									st.Project.RUnlock()
+									drag.mode = gizmoMaskMove
+									drag.clipID = sel.ID
+									drag.maskID = mid
+									drag.startX, drag.startY = wx, wy
+									drag.origMaskX, drag.origMaskY = mpx, mpy
+									st.BeginInteractiveDrag()
+									return
+								}
+							}
+						} else {
+							// Rect or Ellipse Mask: 8 box handles (4 corners + 4 edge midpoints)
+							handles := [8][2]float32{
+								{mx - mw, my - mh}, // 0: TL
+								{mx + mw, my - mh}, // 1: TR
+								{mx - mw, my + mh}, // 2: BL
+								{mx + mw, my + mh}, // 3: BR
+								{mx - mw, my},      // 4: Left
+								{mx + mw, my},      // 5: Right
+								{mx, my - mh},      // 6: Top
+								{mx, my + mh},      // 7: Bottom
+							}
+							for hi, hp := range handles {
+								if math.Hypot(float64(wx-hp[0]), float64(wy-hp[1])) <= 14 {
+									mid := mk.ID
+									st.Project.RUnlock()
+									st.SelectedMaskID.Set(mid)
+									drag.mode = gizmoMaskResize
+									drag.clipID = sel.ID
+									drag.maskID = mid
+									drag.maskHandle = hi
+									drag.startX, drag.startY = wx, wy
+									drag.origMaskX, drag.origMaskY = mpx, mpy
+									drag.origMaskW, drag.origMaskH = mpw, mph
+									st.BeginInteractiveDrag()
+									return
+								}
+							}
+							// Clicking inside the selected Rect/Ellipse mask moves the mask!
+							if isSelectedMask {
+								inside := false
+								if mk.Shape == "ellipse" {
+									ex := (wx - mx) / mw
+									ey := (wy - my) / mh
+									inside = ex*ex+ey*ey <= 1.05
+								} else {
+									inside = wx >= mx-mw && wx <= mx+mw && wy >= my-mh && wy <= my+mh
+								}
+								if inside {
+									mid := mk.ID
+									st.Project.RUnlock()
+									drag.mode = gizmoMaskMove
+									drag.clipID = sel.ID
+									drag.maskID = mid
+									drag.startX, drag.startY = wx, wy
+									drag.origMaskX, drag.origMaskY = mpx, mpy
+									st.BeginInteractiveDrag()
+									return
+								}
+							}
+						}
+					}
+				}
+
 				if sel != nil && isManipulableClip(sel) && sel.ContainsFrame(frame) {
 					cx, cy, ax, ay, hw, hh, rotDeg := clipScreenBox(st.Project, sel, frame, dst)
 					lf := frame - sel.StartFrame
@@ -424,6 +677,89 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 					writeClipParamLocked(rxp, lf, nrx)
 					writeClipParamLocked(ryp, lf, nry)
 					gizmoInfoSig.Set(fmt.Sprintf("3D Orbit  X:%.0f° Y:%.0f°", nrx, nry))
+
+				case gizmoMaskVertex:
+					minD := max(1, min(dst.W, dst.H))
+					for mi := range cl.Masks {
+						mk := &cl.Masks[mi]
+						if mk.ID == drag.maskID && drag.maskVertexIdx >= 0 && drag.maskVertexIdx < len(mk.Points) {
+							mx := dst.X + dst.W*0.5 + float32(engine.EvalParam(mk.Param("pos_x"), lf))*dst.W*0.5
+							my := dst.Y + dst.H*0.5 + float32(engine.EvalParam(mk.Param("pos_y"), lf))*dst.H*0.5
+							nx := math.Max(-1.5, math.Min(1.5, float64((wx-mx)/minD)))
+							ny := math.Max(-1.5, math.Min(1.5, float64((wy-my)/minD)))
+							mk.Points[drag.maskVertexIdx] = [2]float64{nx, ny}
+							gizmoInfoSig.Set(fmt.Sprintf("Mask Point %d  %.2f, %.2f", drag.maskVertexIdx+1, nx, ny))
+							break
+						}
+					}
+
+				case gizmoMaskMove:
+					dx := float64(wx-drag.startX) / float64(max(1, dst.W*0.5))
+					dy := float64(wy-drag.startY) / float64(max(1, dst.H*0.5))
+					nx := math.Max(-1.5, math.Min(1.5, drag.origMaskX+dx))
+					ny := math.Max(-1.5, math.Min(1.5, drag.origMaskY+dy))
+					if ev.Mods&ui.Shift != 0 {
+						if math.Abs(dx) >= math.Abs(dy) {
+							ny = drag.origMaskY
+						} else {
+							nx = drag.origMaskX
+						}
+					}
+					for mi := range cl.Masks {
+						mk := &cl.Masks[mi]
+						if mk.ID == drag.maskID {
+							writeClipParamLocked(mk.Param("pos_x"), lf, nx)
+							writeClipParamLocked(mk.Param("pos_y"), lf, ny)
+							gizmoInfoSig.Set(fmt.Sprintf("Mask Pos  %.2f, %.2f", nx, ny))
+							break
+						}
+					}
+
+				case gizmoMaskResize:
+					dx := float64(wx-drag.startX) / float64(max(1, dst.W*0.5))
+					dy := float64(wy-drag.startY) / float64(max(1, dst.H*0.5))
+					left := drag.origMaskX - drag.origMaskW
+					right := drag.origMaskX + drag.origMaskW
+					top := drag.origMaskY - drag.origMaskH
+					bottom := drag.origMaskY + drag.origMaskH
+
+					switch drag.maskHandle {
+					case 0: // TL
+						left = math.Min(right-0.04, left+dx)
+						top = math.Min(bottom-0.04, top+dy)
+					case 1: // TR
+						right = math.Max(left+0.04, right+dx)
+						top = math.Min(bottom-0.04, top+dy)
+					case 2: // BL
+						left = math.Min(right-0.04, left+dx)
+						bottom = math.Max(top+0.04, bottom+dy)
+					case 3: // BR
+						right = math.Max(left+0.04, right+dx)
+						bottom = math.Max(top+0.04, bottom+dy)
+					case 4: // Left
+						left = math.Min(right-0.04, left+dx)
+					case 5: // Right
+						right = math.Max(left+0.04, right+dx)
+					case 6: // Top
+						top = math.Min(bottom-0.04, top+dy)
+					case 7: // Bottom
+						bottom = math.Max(top+0.04, bottom+dy)
+					}
+					nx := math.Max(-1.5, math.Min(1.5, (left+right)*0.5))
+					ny := math.Max(-1.5, math.Min(1.5, (top+bottom)*0.5))
+					nw := math.Max(0.02, math.Min(2.0, (right-left)*0.5))
+					nh := math.Max(0.02, math.Min(2.0, (bottom-top)*0.5))
+					for mi := range cl.Masks {
+						mk := &cl.Masks[mi]
+						if mk.ID == drag.maskID {
+							writeClipParamLocked(mk.Param("pos_x"), lf, nx)
+							writeClipParamLocked(mk.Param("pos_y"), lf, ny)
+							writeClipParamLocked(mk.Param("width"), lf, nw)
+							writeClipParamLocked(mk.Param("height"), lf, nh)
+							gizmoInfoSig.Set(fmt.Sprintf("Mask Size  %.2f × %.2f", nw, nh))
+							break
+						}
+					}
 				}
 				st.Project.Unlock()
 				st.MarkInteractiveDirty()
@@ -487,83 +823,104 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 			}
 
 			// Always render clean selection outline + Anchor Point + optional 2.5D/3D RGB Orbital Gizmo
-			// when viewing the active composition!
+			// and interactive golden Mask outlines when viewing the active composition!
 			if tgt == "" || tgt == "comp:"+st.ActiveCompSig.Peek() {
 				selID := st.SelectedClipSig.Peek()
+				selMaskID := st.SelectedMaskID.Peek()
 				frame := st.FrameSig.Peek()
 				st.Project.RLock()
 				sel := st.Project.ClipByID(selID)
-				if sel != nil && isManipulableClip(sel) && sel.ContainsFrame(frame) {
-					cx, cy, ax, ay, hw, hh, rotDeg := clipScreenBox(st.Project, sel, frame, dst)
-					tlX, tlY := rotatedPt(cx, cy, -hw, -hh, rotDeg)
-					trX, trY := rotatedPt(cx, cy, hw, -hh, rotDeg)
-					brX, brY := rotatedPt(cx, cy, hw, hh, rotDeg)
-					blX, blY := rotatedPt(cx, cy, -hw, hh, rotDeg)
+				if sel != nil && sel.ContainsFrame(frame) {
+					if isManipulableClip(sel) {
+						cx, cy, ax, ay, hw, hh, rotDeg := clipScreenBox(st.Project, sel, frame, dst)
+						tlX, tlY := rotatedPt(cx, cy, -hw, -hh, rotDeg)
+						trX, trY := rotatedPt(cx, cy, hw, -hh, rotDeg)
+						brX, brY := rotatedPt(cx, cy, hw, hh, rotDeg)
+						blX, blY := rotatedPt(cx, cy, -hw, hh, rotDeg)
 
-					var boxPath ui.Path
-					boxPath.MoveTo(tlX, tlY)
-					boxPath.LineTo(trX, trY)
-					boxPath.LineTo(brX, brY)
-					boxPath.LineTo(blX, blY)
-					boxPath.Close()
-					p.StrokePath(&boxPath, 1.3, theme.ColorAccent.Alpha(0.90))
+						boxAlpha := float32(0.90)
+						if selMaskID != "" {
+							boxAlpha = 0.35
+						}
+						var boxPath ui.Path
+						boxPath.MoveTo(tlX, tlY)
+						boxPath.LineTo(trX, trY)
+						boxPath.LineTo(brX, brY)
+						boxPath.LineTo(blX, blY)
+						boxPath.Close()
+						p.StrokePath(&boxPath, 1.3, theme.ColorAccent.Alpha(boxAlpha))
 
-					// Rotation lollipop handle (rotates with layer!)
-					topMidX, topMidY := rotatedPt(cx, cy, 0, -hh, rotDeg)
-					rotHX, rotHY := rotatedPt(cx, cy, 0, -hh-18, rotDeg)
-					var stem ui.Path
-					stem.MoveTo(topMidX, topMidY)
-					stem.LineTo(rotHX, rotHY)
-					p.StrokePath(&stem, 1.3, theme.ColorAccent.Alpha(0.90))
-					rotH := ui.Rect{X: rotHX - 4.5, Y: rotHY - 4.5, W: 9, H: 9}
-					p.Fill(rotH, theme.ColorAccent, theme.RadiusPill)
+						// Rotation lollipop handle (rotates with layer!)
+						topMidX, topMidY := rotatedPt(cx, cy, 0, -hh, rotDeg)
+						rotHX, rotHY := rotatedPt(cx, cy, 0, -hh-18, rotDeg)
+						var stem ui.Path
+						stem.MoveTo(topMidX, topMidY)
+						stem.LineTo(rotHX, rotHY)
+						p.StrokePath(&stem, 1.3, theme.ColorAccent.Alpha(boxAlpha))
+						rotH := ui.Rect{X: rotHX - 4.5, Y: rotHY - 4.5, W: 9, H: 9}
+						p.Fill(rotH, theme.ColorAccent.Alpha(boxAlpha), theme.RadiusPill)
 
-					// 4 Corner scale handles
-					for _, cn := range [4][2]float32{{tlX, tlY}, {trX, trY}, {blX, blY}, {brX, brY}} {
-						hr := ui.Rect{X: cn[0] - 4, Y: cn[1] - 4, W: 8, H: 8}
-						p.Fill(hr, theme.ColorTextPrimary, 1)
-						p.Border(hr, theme.ColorAccent, 1.2, 1)
-					}
+						// 4 Corner scale handles
+						for _, cn := range [4][2]float32{{tlX, tlY}, {trX, trY}, {blX, blY}, {brX, brY}} {
+							hr := ui.Rect{X: cn[0] - 4, Y: cn[1] - 4, W: 8, H: 8}
+							p.Fill(hr, theme.ColorTextPrimary.Alpha(boxAlpha), 1)
+							p.Border(hr, theme.ColorAccent.Alpha(boxAlpha), 1.2, 1)
+						}
 
-					// Anchor Point Target Crosshair (always visible on selected layer!)
-					p.Border(ui.Rect{X: ax - 6, Y: ay - 6, W: 12, H: 12}, theme.ColorAccent, 1.2, theme.RadiusPill)
-					p.Line(ax-9, ay, ax+9, ay, 1.2, theme.ColorAccent)
-					p.Line(ax, ay-9, ax, ay+9, 1.2, theme.ColorAccent)
+						// Anchor Point Target Crosshair (always visible on selected layer!)
+						p.Border(ui.Rect{X: ax - 6, Y: ay - 6, W: 12, H: 12}, theme.ColorAccent.Alpha(boxAlpha), 1.2, theme.RadiusPill)
+						p.Line(ax-9, ay, ax+9, ay, 1.2, theme.ColorAccent.Alpha(boxAlpha))
+						p.Line(ax, ay-9, ax, ay+9, 1.2, theme.ColorAccent.Alpha(boxAlpha))
 
-					// 2.5D / 3D RGB Orbital Gizmo (when layer Is3D == true, matching AviUtl/AE 3D gizmo!)
-					if sel.Is3D {
-						draw3DOrbitalGizmo(p, ax, ay, 30)
-					}
+						// 2.5D / 3D RGB Orbital Gizmo (when layer Is3D == true)
+						if sel.Is3D {
+							draw3DOrbitalGizmo(p, ax, ay, 30)
+						}
 
-					// Draw Pen Path vertices if this is a Pen Path clip
-					if len(sel.PathPoints) > 0 {
-						minD := min(dst.W, dst.H)
-						for _, pt := range sel.PathPoints {
-							vx := dst.X + dst.W*0.5 + float32(pt[0])*minD
-							vy := dst.Y + dst.H*0.5 + float32(pt[1])*minD
-							p.Fill(ui.Rect{X: vx - 3.5, Y: vy - 3.5, W: 7, H: 7}, theme.ColorSocketRGBA, 1)
+						// Draw Pen Path vertices if this is a Pen Path clip
+						if len(sel.PathPoints) > 0 {
+							minD := min(dst.W, dst.H)
+							for _, pt := range sel.PathPoints {
+								vx := dst.X + dst.W*0.5 + float32(pt[0])*minD
+								vy := dst.Y + dst.H*0.5 + float32(pt[1])*minD
+								p.Fill(ui.Rect{X: vx - 3.5, Y: vy - 3.5, W: 7, H: 7}, theme.ColorSocketRGBA, 1)
+							}
 						}
 					}
 
-					// Draw golden Mask outlines on the selected layer!
+					// Draw interactive golden Mask outlines & handles on the selected layer!
 					if len(sel.Masks) > 0 {
 						lf := frame - sel.StartFrame
-						maskCol := s.RGB(250, 204, 21)
 						for mi := range sel.Masks {
 							mk := &sel.Masks[mi]
 							if mk.Mode == engine.MaskNone {
 								continue
 							}
+							isSelMask := mk.ID == selMaskID
+							maskCol := s.RGBA(250, 204, 21, 0.58)
+							strokeW := float32(1.4)
+							hHalf := float32(3.5)
+							if isSelMask {
+								maskCol = s.RGB(250, 204, 21)
+								strokeW = 2.2
+								hHalf = 4.5
+							}
+
 							mx := dst.X + dst.W*0.5 + float32(engine.EvalParam(mk.Param("pos_x"), lf))*dst.W*0.5
 							my := dst.Y + dst.H*0.5 + float32(engine.EvalParam(mk.Param("pos_y"), lf))*dst.H*0.5
-							mw := float32(engine.EvalParam(mk.Param("width"), lf)) * dst.W * 0.5
-							mh := float32(engine.EvalParam(mk.Param("height"), lf)) * dst.H * 0.5
-							if mw < 4 {
-								mw = 4
+							mw := max(4, float32(engine.EvalParam(mk.Param("width"), lf))*dst.W*0.5)
+							mh := max(4, float32(engine.EvalParam(mk.Param("height"), lf))*dst.H*0.5)
+
+							drawMaskHandle := func(hx, hy float32) {
+								hr := ui.Rect{X: hx - hHalf, Y: hy - hHalf, W: hHalf * 2, H: hHalf * 2}
+								if isSelMask {
+									p.Fill(hr, s.RGB(255, 255, 255), 1.5)
+									p.Border(hr, maskCol, 1.6, 1.5)
+								} else {
+									p.Fill(hr, maskCol, 1)
+								}
 							}
-							if mh < 4 {
-								mh = 4
-							}
+
 							switch mk.Shape {
 							case "ellipse":
 								var ep ui.Path
@@ -578,7 +935,17 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 										ep.LineTo(px, py)
 									}
 								}
-								p.StrokePath(&ep, 1.5, maskCol)
+								p.StrokePath(&ep, strokeW, maskCol)
+								if isSelMask {
+									// Subtle bounding box + 8 resize handles for selected ellipse mask!
+									p.Border(ui.Rect{X: mx - mw, Y: my - mh, W: mw * 2, H: mh * 2}, maskCol.Alpha(0.35), 1.0, 0)
+									for _, hp := range [8][2]float32{
+										{mx - mw, my - mh}, {mx + mw, my - mh}, {mx - mw, my + mh}, {mx + mw, my + mh},
+										{mx - mw, my}, {mx + mw, my}, {mx, my - mh}, {mx, my + mh},
+									} {
+										drawMaskHandle(hp[0], hp[1])
+									}
+								}
 							case "path":
 								if len(mk.Points) >= 2 {
 									minD := min(dst.W, dst.H)
@@ -591,17 +958,30 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 										} else {
 											pp.LineTo(vx, vy)
 										}
-										p.Fill(ui.Rect{X: vx - 3, Y: vy - 3, W: 6, H: 6}, maskCol, 1)
 									}
 									pp.Close()
-									p.StrokePath(&pp, 1.5, maskCol)
+									p.StrokePath(&pp, strokeW, maskCol)
+									for _, pt := range mk.Points {
+										vx := mx + float32(pt[0])*minD
+										vy := my + float32(pt[1])*minD
+										drawMaskHandle(vx, vy)
+									}
 								}
 							default: // "rect"
 								mr := ui.Rect{X: mx - mw, Y: my - mh, W: mw * 2, H: mh * 2}
-								p.Border(mr, maskCol, 1.5, 0)
+								p.Border(mr, maskCol, strokeW, 0)
 								for _, mc := range [4][2]float32{{mr.X, mr.Y}, {mr.X + mr.W, mr.Y}, {mr.X, mr.Y + mr.H}, {mr.X + mr.W, mr.Y + mr.H}} {
-									p.Fill(ui.Rect{X: mc[0] - 3, Y: mc[1] - 3, W: 6, H: 6}, maskCol, 1)
+									drawMaskHandle(mc[0], mc[1])
 								}
+								if isSelMask {
+									for _, mc := range [4][2]float32{{mx - mw, my}, {mx + mw, my}, {mx, my - mh}, {mx, my + mh}} {
+										drawMaskHandle(mc[0], mc[1])
+									}
+								}
+							}
+							if isSelMask {
+								p.Line(mx-5, my, mx+5, my, 1.2, maskCol)
+								p.Line(mx, my-5, mx, my+5, 1.2, maskCol)
 							}
 						}
 					}
@@ -615,7 +995,9 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 			_ = st.ParamRevSig.Get()
 			_ = st.PreviewRevSig.Get()
 			_ = st.GraphRevSig.Get()
+			_ = st.EffectsRevSig.Get()
 			_ = st.SelectedClipSig.Get()
+			_ = st.SelectedMaskID.Get()
 			_ = st.PreviewZoomSig.Get()
 			_ = st.PreviewPanXSig.Get()
 			_ = st.PreviewPanYSig.Get()

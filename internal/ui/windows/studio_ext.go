@@ -490,7 +490,7 @@ func (s *StudioState) SetCameraOptics(motionBlur bool, shutterAngle float64, sam
 	s.MarkDirty()
 }
 
-// ToggleClip3D toggles independent 2.5D/3D spatial mode on a clip and ensures Z/RotX/RotY params exist.
+// ToggleClip3D toggles independent 2.5D/3D spatial mode on a clip and ensures Z/RotX/RotY/RotZ params exist.
 func (s *StudioState) ToggleClip3D(clipID string) {
 	s.PushUndo()
 	s.Project.Lock()
@@ -500,10 +500,12 @@ func (s *StudioState) ToggleClip3D(clipID string) {
 			cl.EnsureParam("pos_z", "Position Z", "", 0, 0, -2, 2, 0.02)
 			cl.EnsureParam("rot_x", "Rotation X", "°", 0, 0, -360, 360, 1)
 			cl.EnsureParam("rot_y", "Rotation Y", "°", 0, 0, -360, 360, 1)
+			cl.EnsureParam("rotation", "Rotation", "°", 0, 0, -3600, 3600, 1)
 		}
 	}
 	s.Project.Unlock()
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
+	s.EffectsRevSig.Update(func(v int) int { return v + 1 })
 	s.MarkDirty()
 }
 

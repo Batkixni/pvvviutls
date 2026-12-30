@@ -525,10 +525,11 @@ func renderCentralControlBar(st *StudioState, win func() *mygo.Window) {
 				m.Separator()
 				m.Item(st.TPeek("menu.win_preview")).Checked(st.PreviewVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinPreview) })
 				m.Item("New Preview Window").OnClick(func() { st.Manager.OpenNewPreviewWindow("") })
+				m.Item("New Notes Window").OnClick(func() { st.Manager.OpenNewNotesWindow("") })
 				m.Item("Project").Checked(st.MediaVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinMediaBin) })
 				m.Item("Effects").Checked(st.EffectsVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinEffects) })
 				m.Item("Curves & Align").Checked(st.FluxVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinFlux) })
-				m.Item("Typo").Checked(st.CharacterVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinCharacter) })
+				m.Item("Typography").Checked(st.CharacterVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinCharacter) })
 				m.Item("Playback").Checked(st.PreviewCtrlVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinPreviewCtrl) })
 				m.Item(st.TPeek("menu.win_patch")).Checked(st.PatchVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinPatch) })
 				m.Item(st.TPeek("menu.win_ins")).Checked(st.InspectorVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinInspector) })
@@ -712,7 +713,7 @@ func renderAETransportBar(st *StudioState) {
 			components.FluentIconButton(theme.IconMonitor, st.TPeek("win.preview"), st.PreviewVisSig.Get, func() { st.Manager.ToggleWindow(WinPreview) })
 			components.FluentIconButton(theme.IconFolder, "Project", st.MediaVisSig.Get, func() { st.Manager.ToggleWindow(WinMediaBin) })
 			components.FluentIconButton(theme.IconSparkle, "Effects", st.EffectsVisSig.Get, func() { st.Manager.ToggleWindow(WinEffects) })
-			components.FluentIconButton(theme.IconText, "Typo", st.CharacterVisSig.Get, func() { st.Manager.ToggleWindow(WinCharacter) })
+			components.FluentIconButton(theme.IconText, "Typography", st.CharacterVisSig.Get, func() { st.Manager.ToggleWindow(WinCharacter) })
 			components.FluentIconButton(theme.IconNodes, st.TPeek("win.patch"), st.PatchVisSig.Get, func() { st.Manager.ToggleWindow(WinPatch) })
 			components.FluentIconButton(theme.IconSliders, st.TPeek("win.inspector"), st.InspectorVisSig.Get, func() { st.Manager.ToggleWindow(WinInspector) })
 
@@ -1454,6 +1455,9 @@ func renderAEPropertyRow(st *StudioState, row aeRowEntry) {
 			).OnClick(func() {
 				st.SelectClip(cl.ID)
 				st.CurveParamKeySig.Set(curveKey)
+				if row.maskID != "" {
+					st.SelectedMaskID.Set(row.maskID)
+				}
 			}).Children(func() {
 				ui.Text(row.labelPrefix + p.Label).Style(
 					s.Font(theme.FontSans),

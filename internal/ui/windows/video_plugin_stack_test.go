@@ -223,3 +223,75 @@ func TestDeleteLayerAutoSaveAndPreviewPanZoom(t *testing.T) {
 		t.Fatalf("unexpected panned origin: (%.1f, %.1f)", dst.X, dst.Y)
 	}
 }
+
+func TestTypographySystemFontsNotes3DAndMaskPath(t *testing.T) {
+	// 1. System font discovery & TrueType resolution
+	fonts := engine.ListSystemFonts()
+	if len(fonts) < 5 {
+		t.Fatalf("expected >= 5 system fonts on Windows, got %d", len(fonts))
+	}
+	if p := engine.SystemFontPath(fonts[0].Family); p == "" {
+		t.Fatalf("expected non-empty SystemFontPath for %q", fonts[0].Family)
+	}
+
+	st := NewStudioStateEmpty()
+	defer st.Supervisor.ShutdownAll()
+	st.CreateNewProject("PolishTest", "Main", 320, 180, 60, 180, true)
+
+	// 2. Multi-line Notes persistence inside .pvv project
+	st.ensureProjectNote("note-1", "Notes")
+	st.updateProjectNote("note-1", "Line 1\nLine 2\nShot timing 00:01:15")
+	pvvPath := filepath.Join(t.TempDir(), "notes.pvv")
+	if err := st.SaveProjectTo(pvvPath); err != nil {
+		t.Fatalf("SaveProjectTo failed: %v", err)
+	}
+	loaded, err := engine.LoadProjectFile(pvvPath)
+	if err != nil {
+		t.Fatalf("LoadProjectFile failed: %v", err)
+	}
+	if len(loaded.Notes) != 1 || loaded.Notes[0].Content != "Line 1\nLine 2\nShot timing 00:01:15" {
+		t.Fatalf("expected persisted multi-line note, got %+v", loaded.Notes)
+	}
+
+	// 3. ToggleClip3D populates 3D transform params and bumps EffectsRevSig for Inspector rebuild
+	cid, _ := st.CreateLayerPreset("solid")
+	beforeRev := st.EffectsRevSig.Peek()
+	st.ToggleClip3D(cid)
+	if st.EffectsRevSig.Peek() <= beforeRev {
+		t.Fatalf("ToggleClip3D must bump EffectsRevSig so Inspector immediately renders 3D controls")
+	}
+	st.Project.RLock()
+	cl := st.Project.ClipByID(cid)
+	if !cl.Is3D || cl.Param("pos_z") == nil || cl.Param("rot_x") == nil || cl.Param("rot_y") == nil || cl.Param("rotation") == nil {
+		st.Project.RUnlock()
+		t.Fatalf("expected Is3D=true and pos_z/rot_x/rot_y/rotation params after ToggleClip3D")
+	}
+	st.Project.RUnlock()
+
+	// 4. Mask auto-selection, path vertex manipulation, and cleanup on removal
+	mid := st.AddMaskToClip(cid, "path")
+	if st.SelectedMaskID.Peek() != mid {
+		t.Fatalf("expected newly added mask %q to be auto-selected in Preview, got %q", mid, st.SelectedMaskID.Peek())
+	}
+	fb1, _ := st.Evaluator.RenderFrame(st.Project, 0, 160, 90)
+	px1 := append([]byte(nil), fb1.Pixels...)
+	st.Evaluator.Pool.Release(fb1)
+
+	st.Project.Lock()
+	cl = st.Project.ClipByID(cid)
+	cl.Masks[0].Points[0] = [2]float64{-0.65, -0.55}
+	cl.Masks[0].Points[2] = [2]float64{0.65, 0.55}
+	st.Project.Unlock()
+
+	fb2, _ := st.Evaluator.RenderFrame(st.Project, 0, 160, 90)
+	px2 := append([]byte(nil), fb2.Pixels...)
+	st.Evaluator.Pool.Release(fb2)
+	if bytes.Equal(px1, px2) {
+		t.Fatalf("expected dragging mask path vertices to change rendered output")
+	}
+
+	st.RemoveClipMask(cid, 0)
+	if st.SelectedMaskID.Peek() != "" {
+		t.Fatalf("expected SelectedMaskID to clear after removing active mask, got %q", st.SelectedMaskID.Peek())
+	}
+}

@@ -92,6 +92,7 @@ type StudioState struct {
 	FrameSig        *ui.Signal[int]
 	FPSSig          *ui.Signal[float64]
 	SelectedClipSig     *ui.Signal[string]
+	SelectedMaskID      *ui.Signal[string]
 	SelectedLayerSig    *ui.Signal[int]
 	SelectedNodeSig     *ui.Signal[string]
 	InspectNodeOnlySig  *ui.Signal[string] // When non-empty, Inspector inspects this pure Patch Operator Node!
@@ -263,6 +264,7 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		FrameSig:              ui.NewSignal(0),
 		FPSSig:                ui.NewSignal(proj.FPS),
 		SelectedClipSig:       ui.NewSignal(selClip),
+		SelectedMaskID:        ui.NewSignal(""),
 		SelectedLayerSig:      ui.NewSignal(-1),
 		SelectedNodeSig:       ui.NewSignal(selNode),
 		InspectNodeOnlySig:    ui.NewSignal(""),
@@ -1262,8 +1264,12 @@ func (s *StudioState) TogglePlay() {
 
 // SelectClip selects a clip and synchronizes its linked DAG node.
 func (s *StudioState) SelectClip(clipID string) {
+	prevClip := s.SelectedClipSig.Peek()
 	s.InspectNodeOnlySig.Set("")
 	s.SelectedClipSig.Set(clipID)
+	if clipID != prevClip && s.SelectedMaskID != nil {
+		s.SelectedMaskID.Set("")
+	}
 	s.SelectedClips = map[string]bool{}
 	if clipID != "" {
 		s.SelectedClips[clipID] = true

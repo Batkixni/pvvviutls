@@ -311,19 +311,30 @@ func renderClipMasksSection(st *StudioState, clip *engine.Clip) {
 				st.MarkDirty()
 			})
 
+			mCardID := mk.ID
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Background(theme.ColorPanelElevated),
-				s.BorderWidth(theme.BorderHairline),
-				s.BorderColor(theme.ColorBorder),
+				s.BorderWidth(func() float32 {
+					if st.SelectedMaskID.Get() == mCardID {
+						return 1.5
+					}
+					return theme.BorderHairline
+				}),
+				s.BorderColor(func() s.Color {
+					if st.SelectedMaskID.Get() == mCardID {
+						return theme.ColorSocketRGBA
+					}
+					return theme.ColorBorder
+				}),
 				s.Radius(theme.RadiusSM),
 				s.Padding(theme.Space2),
 				s.Gap(theme.Space1),
 			).Children(func() {
-				// Mask Card Header: Foldout + Name + Mode + Invert + Delete
+				// Mask Card Header: Foldout + Select for Preview + Name + Delete
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
 					ui.ButtonBase().Style(
-						s.Grow(1), s.MinWidth(0), s.Height(22), s.Align(s.Center), s.Justify(s.Start), s.Gap(4), s.Cursor(s.CursorPointer),
+						s.Size(18, 22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 					).OnClick(func() { openSig.Update(func(v bool) bool { return !v }) }).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							if openSig.Get() {
@@ -331,8 +342,41 @@ func renderClipMasksSection(st *StudioState, clip *engine.Clip) {
 							}
 							return theme.IconChevronRight
 						}).Style(s.Size(10, 10), s.TextColor(theme.ColorTextMuted))
+					})
+
+					ui.ButtonBase().Style(
+						s.Grow(1), s.MinWidth(0), s.Height(22), s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						if st.SelectedMaskID.Peek() == mCardID {
+							st.SelectedMaskID.Set("")
+						} else {
+							st.SelectedMaskID.Set(mCardID)
+						}
+					}).Children(func() {
 						ui.Text(fmt.Sprintf("%s · %s", mk.Name, strings.Title(mk.Shape))).Style(
-							s.FontSize(theme.TextXS), s.FontWeight(theme.WeightSemi), s.TextColor(theme.ColorTextPrimary), s.NoWrap(true),
+							s.FontSize(theme.TextXS), s.FontWeight(theme.WeightSemi),
+							s.TextColor(func() s.Color {
+								if st.SelectedMaskID.Get() == mCardID {
+									return theme.ColorSocketRGBA
+								}
+								return theme.ColorTextPrimary
+							}),
+							s.NoWrap(true),
+						)
+						ui.Text(func() string {
+							if st.SelectedMaskID.Get() == mCardID {
+								return "Active"
+							}
+							return "Edit"
+						}).Style(
+							theme.StyleMonoTabular, s.FontSize(9.5),
+							s.TextColor(func() s.Color {
+								if st.SelectedMaskID.Get() == mCardID {
+									return theme.ColorSocketRGBA
+								}
+								return theme.ColorTextMuted
+							}),
+							s.NoWrap(true),
 						)
 					})
 					components.FluentIconButton(theme.IconClose, "Remove mask", nil, func() {
@@ -350,6 +394,11 @@ func renderClipMasksSection(st *StudioState, clip *engine.Clip) {
 
 				ui.Show(openSig, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.PaddingTop(2)).Children(func() {
+						if mk.Shape == "path" {
+							ui.Text("Drag points in Preview · Shift+Click adds point · Right-click deletes").Style(
+								s.FontSize(9.5), s.TextColor(theme.ColorTextMuted),
+							)
+						}
 						for pi := range mk.Params {
 							prm := &mk.Params[pi]
 							pKey := prm.Key

@@ -338,6 +338,13 @@ type Scene struct {
 	Graph             *NodeGraph
 }
 
+// ProjectNote stores a plain-text user note persisted inside the .pvv project file.
+type ProjectNote struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
 // Project is the root document state shared across all windows and RPC/MCP clients.
 type Project struct {
 	mu sync.RWMutex
@@ -356,6 +363,7 @@ type Project struct {
 	Scene             *Scene
 	Comps             []*Scene        `json:"comps,omitempty"`
 	Folders           []ProjectFolder `json:"folders,omitempty"`
+	Notes             []ProjectNote   `json:"notes,omitempty"`
 	Media             []*MediaAsset
 }
 

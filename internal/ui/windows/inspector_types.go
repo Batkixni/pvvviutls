@@ -471,7 +471,7 @@ func renderTextInspectorSection(st *StudioState, clip *engine.Clip) {
 			st.MarkDirty()
 		})
 
-		inspectorSelectRow(st.TPeek("ins.font"), fontSig, engine.AvailableFontFamilies)
+		renderFontPickerWithPreview(st, fontSig)
 
 		ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Text(st.TPeek("ins.align")).Style(s.FontSize(theme.TextSM), s.TextColor(theme.ColorTextSecondary))

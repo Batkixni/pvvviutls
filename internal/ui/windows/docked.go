@@ -349,7 +349,7 @@ func renderDockedWindow(st *StudioState, win func() *mygo.Window) {
 					dockTab("Curves", func() bool { return st.ActiveLayoutSig.Get().RightPanel == "flux" }, func() {
 						l := st.ActiveLayoutSig.Peek(); l.RightPanel = "flux"; st.ActiveLayoutSig.Set(l)
 					})
-					dockTab("Typo", func() bool { return st.ActiveLayoutSig.Get().RightPanel == "character" }, func() {
+					dockTab("Typography", func() bool { return st.ActiveLayoutSig.Get().RightPanel == "character" }, func() {
 						l := st.ActiveLayoutSig.Peek(); l.RightPanel = "character"; st.ActiveLayoutSig.Set(l)
 					})
 					dockTab("Play", func() bool { return st.ActiveLayoutSig.Get().RightPanel == "preview_ctrl" }, func() {
