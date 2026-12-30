@@ -19,15 +19,19 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 	openSig := ui.NewSignal(false)
 	querySig := ui.NewSignal("")
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space1)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(theme.Space1)).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Height(28),
+			s.Width(s.Fill), s.MinWidth(0), s.Height(28), s.Overflow(s.Clip),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space2),
 		).Children(func() {
-			ui.Text(st.TPeek("ins.font")).Style(s.FontSize(theme.TextSM), s.TextColor(theme.ColorTextSecondary), s.NoWrap(true))
+			ui.Text(st.TPeek("ins.font")).Style(
+				s.FontSize(theme.TextSM), s.TextColor(theme.ColorTextSecondary),
+				s.Shrink(0), s.NoWrap(true),
+			)
 
 			ui.ButtonBase().Style(
 				s.Grow(1), s.MinWidth(0), s.Height(26), s.PaddingX(theme.Space2),
+				s.Overflow(s.Clip),
 				s.Background(theme.ColorControl), s.BorderWidth(theme.BorderHairline),
 				s.BorderColor(func() s.Color {
 					if openSig.Get() {
@@ -40,18 +44,20 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 			).OnClick(func() {
 				openSig.Update(func(v bool) bool { return !v })
 			}).Children(func() {
-				ui.Text(func() string {
-					v := fontSig.Get()
-					if v == "" {
-						return "Select Font"
-					}
-					return v
-				}).Style(
-					s.Font(func() string { return fontSig.Get() }),
-					s.FontSize(theme.TextSM),
-					s.TextColor(theme.ColorTextPrimary),
-					s.Grow(1), s.MinWidth(0), s.NoWrap(true),
-				)
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Start), s.Justify(s.Center)).Children(func() {
+					ui.Text(func() string {
+						v := fontSig.Get()
+						if v == "" {
+							return "Select Font"
+						}
+						return v
+					}).Style(
+						s.Font(func() string { return fontSig.Get() }),
+						s.FontSize(theme.TextSM),
+						s.TextColor(theme.ColorTextPrimary),
+						s.NoWrap(true),
+					)
+				})
 				ui.Icon(func() *ui.SVG {
 					if openSig.Get() {
 						return theme.IconChevronDown
@@ -61,10 +67,10 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 			})
 		})
 
-		// Live Font Preview Pop-up Panel (renders every installed system font in its own typeface!)
+		// Live Font Preview Pop-up Panel (strictly clipped to panel width so ultra-wide fonts never overflow!)
 		ui.Show(openSig, func() {
 			ui.Column().Style(
-				s.Width(s.Fill),
+				s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip),
 				s.Background(theme.ColorPanelElevated),
 				s.BorderWidth(theme.BorderHairline),
 				s.BorderColor(theme.ColorAccent.Alpha(0.55)),
@@ -74,23 +80,27 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 			).Children(func() {
 				// Search Filter
 				ui.Row().Style(
-					s.Width(s.Fill), s.Height(24), s.PaddingX(theme.Space2),
+					s.Width(s.Fill), s.MinWidth(0), s.Height(24), s.PaddingX(theme.Space2),
+					s.Overflow(s.Clip),
 					s.Background(theme.ColorControl), s.BorderWidth(theme.BorderHairline),
 					s.BorderColor(theme.ColorBorder), s.Radius(theme.RadiusXS),
 					s.Align(s.Center), s.Gap(theme.Space1),
 				).Children(func() {
-					ui.Icon(theme.IconSearch).Style(s.Size(11, 11), s.TextColor(theme.ColorTextMuted))
+					ui.Icon(theme.IconSearch).Style(s.Size(11, 11), s.Shrink(0), s.TextColor(theme.ColorTextMuted))
 					ti := ui.TextInput(querySig)
 					ti.Placeholder("Search system fonts...")
 					ti.Style(
-						s.Grow(1), s.Font(theme.FontSans), s.FontSize(theme.TextXS),
+						s.Grow(1), s.MinWidth(0), s.Font(theme.FontSans), s.FontSize(theme.TextXS),
 						s.TextColor(theme.ColorTextPrimary), s.Background(s.Transparent),
 						s.BorderWidth(0), s.Padding(0),
 					)
 				})
 
-				// Scrollable Live Preview Font List
-				ui.ScrollView().Style(s.Width(s.Fill), s.Height(210)).Children(func() {
+				// Vertically-Scrollable Clipped Live Preview Font List
+				ui.ScrollView().Style(
+					s.Width(s.Fill), s.MinWidth(0), s.Height(210),
+					s.Overflow(s.Scroll),
+				).Children(func() {
 					ui.Dynamic(func() {
 						q := strings.TrimSpace(querySig.Get())
 						cur := fontSig.Get()
@@ -102,14 +112,13 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 								matched = append(matched, f)
 							}
 						}
-						// Cap unfiltered view at 120 items unless searching so popup opens smoothly
 						truncated := false
 						if q == "" && len(matched) > 120 {
 							matched = matched[:120]
 							truncated = true
 						}
 
-						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(2)).Children(func() {
 							if len(matched) == 0 {
 								ui.Text("No matching fonts").Style(s.FontSize(theme.TextXS), s.TextColor(theme.ColorTextMuted), s.Padding(theme.Space2))
 								return
@@ -118,7 +127,8 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 								fam := item.Family
 								isCur := strings.EqualFold(fam, cur)
 								ui.ButtonBase().Style(
-									s.Width(s.Fill), s.Padding(4, theme.Space2),
+									s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip),
+									s.Padding(4, theme.Space2),
 									s.Radius(theme.RadiusXS),
 									s.Background(func() s.Color {
 										if isCur {
@@ -133,29 +143,38 @@ func renderFontPickerWithPreview(st *StudioState, fontSig *ui.Signal[string]) {
 									fontSig.Set(fam)
 									openSig.Set(false)
 								}).Children(func() {
-									ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-										ui.Text(fam).Style(
-											s.Font(theme.FontSans), s.FontSize(9.5),
-											s.TextColor(func() s.Color {
-												if isCur {
-													return theme.ColorAccent
-												}
-												return theme.ColorTextMuted
-											}),
-											s.NoWrap(true),
-										)
-										ui.Text("AaBbCc 永あ 123 — "+fam).Style(
-											s.Font(fam), s.FontSize(14),
-											s.TextColor(theme.ColorTextPrimary),
-											s.NoWrap(true),
-										)
+									ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(1)).Children(func() {
+										ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Start)).Children(func() {
+											ui.Text(fam).Style(
+												s.Font(theme.FontSans), s.FontSize(9.5),
+												s.TextColor(func() s.Color {
+													if isCur {
+														return theme.ColorAccent
+													}
+													return theme.ColorTextMuted
+												}),
+												s.NoWrap(true),
+											)
+										})
+										ui.Box().Style(
+											s.Width(s.Fill), s.MinWidth(0), s.Height(20),
+											s.Overflow(s.Clip), s.Align(s.Start), s.Justify(s.Center),
+										).Children(func() {
+											ui.Text("AaBbCc 永あ 123").Style(
+												s.Font(fam), s.FontSize(13),
+												s.TextColor(theme.ColorTextPrimary),
+												s.NoWrap(true),
+											)
+										})
 									})
 								})
 							}
 							if truncated {
-								ui.Text(fmt.Sprintf("Showing 120 of %d system fonts — type to search all", len(all))).Style(
-									s.FontSize(10), s.TextColor(theme.ColorTextMuted), s.Padding(theme.Space1, theme.Space2),
-								)
+								ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(theme.Space1, theme.Space2)).Children(func() {
+									ui.Text(fmt.Sprintf("120 / %d fonts · type to search", len(all))).Style(
+										s.FontSize(10), s.TextColor(theme.ColorTextMuted), s.NoWrap(true),
+									)
+								})
 							}
 						})
 					})

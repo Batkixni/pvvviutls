@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="PVVVIUTLS — Native Windows 11 motion graphics compositor, timeline & live operator graph" width="100%" />
+  <img src="docs/icon.png" alt="PVVVIUTLS" width="160" height="160" />
 </p>
+
+<h1 align="center">PVVVIUTLS</h1>
 
 <p align="center">
   <a href="README.md"><strong>English</strong></a> &nbsp;·&nbsp;
@@ -16,24 +18,13 @@
   <img src="https://shieldcn.dev/badge/Go-1.24+_Zero--CGO-00ADD8.svg" alt="Go 1.24+ Zero-CGO" />
   <img src="https://shieldcn.dev/badge/UI-MyGo_Fluent_2-60CDFF.svg" alt="MyGo Native UI" />
   <img src="https://shieldcn.dev/badge/Platform-Windows_11_x64-3F3F46.svg" alt="Windows 11 x64" />
+  <a href="LICENSE"><img src="https://shieldcn.dev/badge/License-MPL--2.0-F59E0B.svg" alt="MPL-2.0 License" /></a>
 </p>
 
 <p align="center">
   <strong>Open-source, 100% native motion graphics compositor, keyframe timeline, and live operator-graph studio — built with Go + MyGo.</strong><br/>
   Zero Electron. Zero CGO. Zero telemetry. Extensible out-of-process with real `.aex` & OpenFX plugins.
 </p>
-
----
-
-## Workspace Previews
-
-| Keyframe Timeline & Bezier Curve Editor | Live Signal & Vector Operator Graph |
-| :---: | :---: |
-| <img src="docs/screenshots/timeline.png" alt="Keyframe Timeline & Bezier Curve Editor" width="100%" /> | <img src="docs/screenshots/patch.png" alt="Live Signal & Vector Operator Graph" width="100%" /> |
-
-| 2.5D / 3D Spatial Gizmo & Optical Camera | Stackable Layer Effects & Vector Masks |
-| :---: | :---: |
-| <img src="docs/screenshots/preview3d.png" alt="2.5D / 3D Spatial Gizmo & Optical Camera" width="100%" /> | <img src="docs/screenshots/masks.png" alt="Stackable Layer Effects & Vector Masks" width="100%" /> |
 
 ---
 
@@ -130,8 +121,9 @@ go build -o pvvviutls-mcp.exe ./cmd/avvvi-mcp
 
 ---
 
-## Documentation
+## Documentation & License
 
 - **Architecture & Agent Guide**: [`AGENT.md`](AGENT.md)
 - **Visual Language & Design System**: [`DESIGN.md`](DESIGN.md)
 - **Out-of-Process Plugin Host**: [`Batkixni/fx-helpers`](https://github.com/Batkixni/fx-helpers) · [`bin/README.md`](bin/README.md) · [`plugins/README.md`](plugins/README.md)
+- **License**: Licensed under the **[Mozilla Public License 2.0 (MPL-2.0)](LICENSE)**.

@@ -57,7 +57,8 @@ func renderInspectorBody(st *StudioState) {
 	ui.ScrollView().Style(
 		theme.StyleFill,
 		s.Grow(1),
-		s.Overflow(s.ScrollBoth),
+		s.MinWidth(0),
+		s.Overflow(s.Scroll),
 	).Children(func() {
 		ui.Dynamic(func() {
 			nodeOnlyID := st.InspectNodeOnlySig.Get()
@@ -107,7 +108,11 @@ func renderInspectorBody(st *StudioState) {
 			}
 
 			multi := len(clipIDs) > 1
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
+			rowStyle := []s.Attr{s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start)}
+			if !multi {
+				rowStyle = append(rowStyle, s.Overflow(s.Clip))
+			}
+			ui.Row().Style(rowStyle...).Children(func() {
 				for idx, cid := range clipIDs {
 					st.Project.RLock()
 					clip := st.Project.ClipByID(cid)
@@ -275,6 +280,8 @@ func renderInspectorColumn(st *StudioState, clip *engine.Clip, multi bool) {
 
 	ui.Column().Style(
 		widthAttr,
+		s.MinWidth(0),
+		s.Overflow(s.Clip),
 		s.Padding(theme.Space3, theme.Space3+2),
 		s.Gap(theme.Space2+2),
 	).Children(func() {

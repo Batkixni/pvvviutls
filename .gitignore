@@ -21,7 +21,7 @@ plugins/*.auf2
 *.mkv
 *.png
 !internal/assets/icon.png
-!docs/screenshots/*.png
+!docs/icon.png
 
 # OS & editor artifacts
 .DS_Store

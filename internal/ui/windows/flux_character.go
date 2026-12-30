@@ -331,7 +331,7 @@ func renderCharacterWindow(st *StudioState, win func() *mygo.Window) {
 }
 
 func renderCharacterBody(st *StudioState) {
-	ui.ScrollView().Style(theme.StyleFill, s.Grow(1)).Children(func() {
+	ui.ScrollView().Style(theme.StyleFill, s.Grow(1), s.MinWidth(0), s.Overflow(s.Scroll)).Children(func() {
 		ui.Dynamic(func() {
 			cid := st.SelectedClipSig.Get()
 			_ = st.GraphRevSig.Get()
@@ -350,7 +350,7 @@ func renderCharacterBody(st *StudioState) {
 			}
 			st.Project.RUnlock()
 
-			ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space3), s.Gap(theme.Space2+2)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(theme.Space3), s.Gap(theme.Space2+2)).Children(func() {
 				if cl == nil {
 					ui.Text("No Text Layer in composition").Style(s.FontSize(theme.TextSM), s.TextColor(theme.ColorTextMuted))
 					components.FluentCommandButton(theme.IconPlus, "Create Text Layer", components.ButtonAccent, func() {

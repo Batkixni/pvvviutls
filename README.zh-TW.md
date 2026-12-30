@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="PVVVIUTLS — Windows 11 原生動態圖像合成、時間軸與即時節點運算工作室" width="100%" />
+  <img src="docs/icon.png" alt="PVVVIUTLS" width="160" height="160" />
 </p>
+
+<h1 align="center">PVVVIUTLS</h1>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
@@ -16,24 +18,13 @@
   <img src="https://shieldcn.dev/badge/Go-1.24+_Zero--CGO-00ADD8.svg" alt="Go 1.24+ Zero-CGO" />
   <img src="https://shieldcn.dev/badge/UI-MyGo_Fluent_2-60CDFF.svg" alt="MyGo Native UI" />
   <img src="https://shieldcn.dev/badge/Platform-Windows_11_x64-3F3F46.svg" alt="Windows 11 x64" />
+  <a href="LICENSE"><img src="https://shieldcn.dev/badge/License-MPL--2.0-F59E0B.svg" alt="MPL-2.0 License" /></a>
 </p>
 
 <p align="center">
   <strong>開源、100% 原生的動態圖像合成、關鍵影格時間軸與即時節點運算工作室 — 以 Go + MyGo 打造。</strong><br/>
   無 Electron、零 CGO、零遙測。支援獨立行程隔離的真實 `.aex` 與 OpenFX 外掛生態。
 </p>
-
----
-
-## 介面預覽
-
-| 關鍵影格時間軸與貝茲曲線編輯器 | 即時訊號與向量節點運算圖 |
-| :---: | :---: |
-| <img src="docs/screenshots/timeline.png" alt="關鍵影格時間軸與貝茲曲線編輯器" width="100%" /> | <img src="docs/screenshots/patch.png" alt="即時訊號與向量節點運算圖" width="100%" /> |
-
-| 2.5D / 3D 空間操控環與光學相機 | 圖層疊加特效與向量遮罩 |
-| :---: | :---: |
-| <img src="docs/screenshots/preview3d.png" alt="2.5D / 3D 空間操控環與光學相機" width="100%" /> | <img src="docs/screenshots/masks.png" alt="圖層疊加特效與向量遮罩" width="100%" /> |
 
 ---
 
@@ -106,8 +97,9 @@ go build -o pvvviutls-mcp.exe ./cmd/avvvi-mcp
 
 ---
 
-## 技術文件
+## 技術文件與授權條款
 
 - **架構與自動化指南**：[`AGENT.md`](AGENT.md)
 - **視覺與互動設計規範**：[`DESIGN.md`](DESIGN.md)
 - **外掛宿主工具**：[`Batkixni/fx-helpers`](https://github.com/Batkixni/fx-helpers)
+- **授權條款**：本專案採用 **[Mozilla Public License 2.0 (MPL-2.0)](LICENSE)** 開源授權。

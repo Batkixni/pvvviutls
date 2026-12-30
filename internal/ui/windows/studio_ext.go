@@ -501,6 +501,7 @@ func (s *StudioState) ToggleClip3D(clipID string) {
 			cl.EnsureParam("rot_x", "Rotation X", "°", 0, 0, -360, 360, 1)
 			cl.EnsureParam("rot_y", "Rotation Y", "°", 0, 0, -360, 360, 1)
 			cl.EnsureParam("rotation", "Rotation", "°", 0, 0, -3600, 3600, 1)
+			s.ExpandedLayers[cl.LayerIndex] = true
 		}
 	}
 	s.Project.Unlock()

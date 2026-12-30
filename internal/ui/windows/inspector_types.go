@@ -445,7 +445,7 @@ func renderTextInspectorSection(st *StudioState, clip *engine.Clip) {
 		st.MarkDirty()
 	})
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space1+2)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.Gap(theme.Space1+2)).Children(func() {
 		inspectorSectionTitle(st.TPeek("ins.typography"))
 
 		ti := ui.TextInput(contentSig)

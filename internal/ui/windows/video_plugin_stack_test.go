@@ -268,6 +268,20 @@ func TestTypographySystemFontsNotes3DAndMaskPath(t *testing.T) {
 	}
 	st.Project.RUnlock()
 
+	// Verify Timeline rows immediately expose pos_z, rot_x, rot_y right in the layer!
+	rows3D := buildAERows(st)
+	seenKeys := map[string]bool{}
+	for _, r := range rows3D {
+		if r.isProp && r.clip != nil && r.clip.ID == cid && r.param != nil {
+			seenKeys[r.param.Key] = true
+		}
+	}
+	for _, want := range []string{"pos_z", "rot_x", "rot_y", "rotation"} {
+		if !seenKeys[want] {
+			t.Fatalf("expected Timeline rows to include 3D param %q when Is3D=true, got %v", want, seenKeys)
+		}
+	}
+
 	// 4. Mask auto-selection, path vertex manipulation, and cleanup on removal
 	mid := st.AddMaskToClip(cid, "path")
 	if st.SelectedMaskID.Peek() != mid {

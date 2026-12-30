@@ -125,7 +125,39 @@ func buildAERows(st *StudioState) []aeRowEntry {
 		y += aeLayerRowH
 
 		if st.ExpandedLayers[i] && primaryClip != nil {
+			// Emit core Transform + 3D spatial properties in clean order at the top of the layer.
+			// When 3D is OFF, hide pos_z / rot_x / rot_y from Timeline; when 3D is ON, show them right beside Position & Rotation!
+			orderedIdx := make([]int, 0, len(primaryClip.Params))
+			emitted := make([]bool, len(primaryClip.Params))
+			emitKey := func(k string) {
+				for pi := range primaryClip.Params {
+					if !emitted[pi] && primaryClip.Params[pi].Key == k {
+						orderedIdx = append(orderedIdx, pi)
+						emitted[pi] = true
+						return
+					}
+				}
+			}
+			if primaryClip.Is3D {
+				for _, k := range []string{"pos_x", "pos_y", "pos_z", "scale", "rot_x", "rot_y", "rotation", "opacity"} {
+					emitKey(k)
+				}
+			} else {
+				for _, k := range []string{"pos_x", "pos_y", "scale", "rotation", "opacity"} {
+					emitKey(k)
+				}
+			}
 			for pi := range primaryClip.Params {
+				if emitted[pi] {
+					continue
+				}
+				k := primaryClip.Params[pi].Key
+				if !primaryClip.Is3D && (k == "pos_z" || k == "rot_x" || k == "rot_y") {
+					continue
+				}
+				orderedIdx = append(orderedIdx, pi)
+			}
+			for _, pi := range orderedIdx {
 				rows = append(rows, aeRowEntry{
 					isProp:   true,
 					layerIdx: i,
@@ -523,9 +555,12 @@ func renderCentralControlBar(st *StudioState, win func() *mygo.Window) {
 					st.Manager.SetWorkspaceMode("docked")
 				})
 				m.Separator()
+				m.Submenu("New Window", func(sm *ui.Menu) {
+					sm.Item("New Preview Window").OnClick(func() { st.Manager.OpenNewPreviewWindow("") })
+					sm.Item("New Notes Window").OnClick(func() { st.Manager.OpenNewNotesWindow("") })
+				})
+				m.Separator()
 				m.Item(st.TPeek("menu.win_preview")).Checked(st.PreviewVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinPreview) })
-				m.Item("New Preview Window").OnClick(func() { st.Manager.OpenNewPreviewWindow("") })
-				m.Item("New Notes Window").OnClick(func() { st.Manager.OpenNewNotesWindow("") })
 				m.Item("Project").Checked(st.MediaVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinMediaBin) })
 				m.Item("Effects").Checked(st.EffectsVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinEffects) })
 				m.Item("Curves & Align").Checked(st.FluxVisSig.Peek()).OnClick(func() { st.Manager.ToggleWindow(WinFlux) })
@@ -1459,7 +1494,12 @@ func renderAEPropertyRow(st *StudioState, row aeRowEntry) {
 					st.SelectedMaskID.Set(row.maskID)
 				}
 			}).Children(func() {
-				ui.Text(row.labelPrefix + p.Label).Style(
+				dispLabel := row.labelPrefix + p.Label
+				is3DParam := row.effectID == "" && row.maskID == "" && cl.Is3D && (p.Key == "pos_z" || p.Key == "rot_x" || p.Key == "rot_y" || p.Key == "rotation")
+				if row.effectID == "" && row.maskID == "" && cl.Is3D && p.Key == "rotation" {
+					dispLabel = "Rotation Z"
+				}
+				ui.Text(dispLabel).Style(
 					s.Font(theme.FontSans),
 					s.FontSize(theme.TextXS),
 					s.TextColor(func() s.Color {
@@ -1468,6 +1508,9 @@ func renderAEPropertyRow(st *StudioState, row aeRowEntry) {
 						}
 						if row.maskID != "" {
 							return theme.ColorSocketRGBA
+						}
+						if is3DParam {
+							return s.Hex("#38BDF8")
 						}
 						return theme.ColorTextSecondary
 					}),

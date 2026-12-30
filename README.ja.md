@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="PVVVIUTLS — Windows 11 ネイティブ モーショングラフィックス＆ノードコンポジター" width="100%" />
+  <img src="docs/icon.png" alt="PVVVIUTLS" width="160" height="160" />
 </p>
+
+<h1 align="center">PVVVIUTLS</h1>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
@@ -16,24 +18,13 @@
   <img src="https://shieldcn.dev/badge/Go-1.24+_Zero--CGO-00ADD8.svg" alt="Go 1.24+ Zero-CGO" />
   <img src="https://shieldcn.dev/badge/UI-MyGo_Fluent_2-60CDFF.svg" alt="MyGo Native UI" />
   <img src="https://shieldcn.dev/badge/Platform-Windows_11_x64-3F3F46.svg" alt="Windows 11 x64" />
+  <a href="LICENSE"><img src="https://shieldcn.dev/badge/License-MPL--2.0-F59E0B.svg" alt="MPL-2.0 License" /></a>
 </p>
 
 <p align="center">
   <strong>Go + MyGo 製・100% ネイティブのモーショングラフィックス合成、タイムライン＆ライブノードスタジオ。</strong><br/>
   Zero Electron・Zero CGO・テレメトリなし。外部プロセス隔離による `.aex` / OpenFX プラグイン対応。
 </p>
-
----
-
-## ワークスペースプレビュー
-
-| キーフレームタイムライン＆ベジェカーブ | ライブ信号・ベクターノードグラフ |
-| :---: | :---: |
-| <img src="docs/screenshots/timeline.png" alt="キーフレームタイムライン＆ベジェカーブ" width="100%" /> | <img src="docs/screenshots/patch.png" alt="ライブ信号・ベクターノードグラフ" width="100%" /> |
-
-| 2.5D / 3D ギズモ＆光学カメラ | スタック可能なエフェクト＆マスク |
-| :---: | :---: |
-| <img src="docs/screenshots/preview3d.png" alt="2.5D / 3D ギズモ＆光学カメラ" width="100%" /> | <img src="docs/screenshots/masks.png" alt="スタック可能なエフェクト＆マスク" width="100%" /> |
 
 ---
 
@@ -62,3 +53,7 @@ go build -ldflags="-H windowsgui" -o pvvviutls.exe ./cmd/avvvi
 go build -o pvvviutls-cli.exe ./cmd/avvvi-cli
 go build -o pvvviutls-mcp.exe ./cmd/avvvi-mcp
 ```
+
+## ライセンス
+
+本プロジェクトは **[Mozilla Public License 2.0 (MPL-2.0)](LICENSE)** の下で公開されています。
