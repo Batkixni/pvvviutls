@@ -26,6 +26,10 @@
   Zero Electron. Zero CGO. Zero telemetry. Extensible out-of-process with real `.aex` & OpenFX plugins.
 </p>
 
+<p align="center">
+  <img src="docs/preview.png" alt="PVVVIUTLS Workspace Preview" width="100%" />
+</p>
+
 ---
 
 ## Core Highlights

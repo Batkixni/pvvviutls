@@ -26,6 +26,10 @@
   Zero Electron・Zero CGO・テレメトリなし。外部プロセス隔離による `.aex` / OpenFX プラグイン対応。
 </p>
 
+<p align="center">
+  <img src="docs/preview.png" alt="PVVVIUTLS ワークスペース" width="100%" />
+</p>
+
 ---
 
 ## 主な特徴

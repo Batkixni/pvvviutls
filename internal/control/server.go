@@ -362,6 +362,9 @@ func (s *Server) cmdProjectOpen(raw json.RawMessage) (any, error) {
 	if err := s.state.OpenProjectFile(p.Path); err != nil {
 		return nil, err
 	}
+	if s.state.Manager != nil {
+		s.state.Manager.EnterEditor()
+	}
 	return map[string]any{"opened": true, "path": s.state.ProjectPathSig.Peek(), "project": s.cmdStatus()["project"]}, nil
 }
 
@@ -373,6 +376,7 @@ func (s *Server) cmdWorkspaceMode(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if s.state.Manager != nil {
+		s.state.Manager.EnterEditor()
 		s.state.Manager.SetWorkspaceMode(p.Mode)
 	} else {
 		s.state.WorkspaceModeSig.Set(p.Mode)

@@ -26,6 +26,10 @@
   無 Electron、零 CGO、零遙測。支援獨立行程隔離的真實 `.aex` 與 OpenFX 外掛生態。
 </p>
 
+<p align="center">
+  <img src="docs/preview.png" alt="PVVVIUTLS 主介面截圖" width="100%" />
+</p>
+
 ---
 
 ## 核心特色
