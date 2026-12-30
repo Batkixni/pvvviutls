@@ -1,0 +1,4 @@
+--track0:ZoomPulse,0,1,0.22,0.01
+--track1:BPM,60,240,128,1
+-- PVVVIUTLS Starter Script: Beat Zoom Pump (MAD / VJ)
+obj.zoom = obj.zoom * (1.0 + math.sin(obj.time * (obj.track1 / 60.0) * 6.283) * obj.track0)

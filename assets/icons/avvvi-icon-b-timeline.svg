@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- Background: Solid Matte Black -->
+  <rect id="background" width="1024" height="1024" fill="#0A0A0A"/>
+
+  <!-- Direction B: Timeline & Multi-Window Slice -->
+  <g id="timeline-slice">
+    <!-- Top Clip Track (Left-aligned) -->
+    <rect id="clip-track-1"
+      x="160" y="288" width="448" height="112" rx="24"
+      fill="#FFFFFF"/>
+
+    <!-- Middle Clip Track (Center-right, Outlined for layering contrast) -->
+    <rect id="clip-track-2"
+      x="320" y="456" width="544" height="112" rx="24"
+      fill="#0A0A0A"
+      stroke="#FFFFFF"
+      stroke-width="40"/>
+
+    <!-- Bottom Clip Track (Spanning) -->
+    <rect id="clip-track-3"
+      x="224" y="624" width="512" height="112" rx="24"
+      fill="#FFFFFF"/>
+
+    <!-- Playhead Needle Cutout & Line -->
+    <line id="playhead-clearance"
+      x1="512" y1="192" x2="512" y2="832"
+      stroke="#0A0A0A"
+      stroke-width="72"
+      stroke-linecap="round"/>
+    <line id="playhead-needle"
+      x1="512" y1="224" x2="512" y2="832"
+      stroke="#FFFFFF"
+      stroke-width="36"
+      stroke-linecap="round"/>
+
+    <!-- Keyframe Diamond Cap -->
+    <polygon id="playhead-diamond"
+      points="512,144 584,216 512,288 440,216"
+      fill="#FFFFFF"
+      stroke="#0A0A0A"
+      stroke-width="16"
+      stroke-linejoin="round"/>
+  </g>
+</svg>

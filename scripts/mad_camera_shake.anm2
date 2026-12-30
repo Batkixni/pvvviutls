@@ -1,0 +1,9 @@
+--track0:Amp,0,1,0.18,0.01
+--track1:Speed,0.1,12,4.5,0.1
+--check0:Rotate,1
+-- PVVVIUTLS Starter Script: Still-Image MAD Camera Shake (AviUtl2 compatible)
+obj.ox = obj.ox + math.sin(obj.time * obj.track1) * obj.track0
+obj.oy = obj.oy + math.cos(obj.time * obj.track1 * 1.3) * obj.track0 * 0.7
+if obj.check0 == 1 then
+  obj.rz = obj.rz + math.sin(obj.time * obj.track1 * 0.8) * obj.track0 * 15
+end

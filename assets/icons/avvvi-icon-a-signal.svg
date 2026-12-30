@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- Background: Solid Matte Black (change fill to #FFFFFF and mark to #0A0A0A for inverted light mode) -->
+  <rect id="background" width="1024" height="1024" fill="#0A0A0A"/>
+
+  <!-- Direction A: Signal Patch (vvvv-inspired DAG Node Flow) -->
+  <g id="signal-patch">
+    <!-- Connecting Bezier Signal Wire -->
+    <path id="signal-wire"
+      d="M 352 672 C 512 672, 512 352, 672 352"
+      stroke="#FFFFFF"
+      stroke-width="48"
+      stroke-linecap="round"/>
+
+    <!-- Input Node (Lower-Left, Solid) -->
+    <rect id="node-input"
+      x="160" y="544" width="256" height="256" rx="48"
+      fill="#FFFFFF"/>
+    <circle id="node-input-port"
+      cx="352" cy="672" r="28"
+      fill="#0A0A0A"/>
+
+    <!-- Output Node (Upper-Right, Outlined) -->
+    <rect id="node-output"
+      x="608" y="224" width="256" height="256" rx="48"
+      fill="#0A0A0A"
+      stroke="#FFFFFF"
+      stroke-width="48"/>
+    <circle id="node-output-port"
+      cx="672" cy="352" r="28"
+      fill="#FFFFFF"/>
+
+    <!-- Live Signal Pulse Orb -->
+    <circle id="signal-pulse"
+      cx="512" cy="512" r="44"
+      fill="#FFFFFF"/>
+  </g>
+</svg>

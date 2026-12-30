@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- Background: Solid Matte Black -->
+  <rect id="background" width="1024" height="1024" fill="#0A0A0A"/>
+
+  <!-- Direction C: Hardware Synth Rotary Dial & Frame Aperture -->
+  <g id="synth-dial">
+    <!-- Outer Precision Ring -->
+    <circle id="dial-outer-ring"
+      cx="512" cy="512" r="320"
+      stroke="#FFFFFF"
+      stroke-width="48"/>
+
+    <!-- Inner Solid Rotary Knob -->
+    <circle id="dial-knob"
+      cx="512" cy="512" r="192"
+      fill="#FFFFFF"/>
+
+    <!-- Tactile Indicator Notch (at 1:30 / 45 deg) -->
+    <line id="dial-indicator"
+      x1="512" y1="512" x2="625" y2="399"
+      stroke="#0A0A0A"
+      stroke-width="48"
+      stroke-linecap="round"/>
+
+    <!-- Center Axis Dot -->
+    <circle id="dial-center"
+      cx="512" cy="512" r="36"
+      fill="#0A0A0A"/>
+
+    <!-- Outer Tick Marks (Minimal Swiss Detents) -->
+    <line id="tick-top" x1="512" y1="112" x2="512" y2="152" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round"/>
+    <line id="tick-right" x1="872" y1="512" x2="912" y2="512" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round"/>
+    <line id="tick-bottom" x1="512" y1="872" x2="512" y2="912" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round"/>
+    <line id="tick-left" x1="112" y1="512" x2="152" y2="512" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,716 @@
+package windows
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"avvvi/internal/assets"
+	"avvvi/internal/ui/theme"
+)
+
+// WindowID identifies each independent studio window.
+type WindowID string
+
+const (
+	WinPreview      WindowID = "preview"
+	WinPreview2     WindowID = "preview2"
+	WinTimeline     WindowID = "timeline"
+	WinPatch        WindowID = "patch"
+	WinInspector    WindowID = "inspector"
+	WinMediaBin     WindowID = "mediabin"
+	WinEffects      WindowID = "effects"
+	WinFlux         WindowID = "flux"
+	WinCharacter    WindowID = "character"
+	WinPreviewCtrl  WindowID = "preview_ctrl"
+	WinExport       WindowID = "export"
+	WinWelcome      WindowID = "welcome"
+	WinCompSettings WindowID = "comp_settings"
+	WinSettings     WindowID = "settings"
+	WinDocked       WindowID = "docked"
+)
+
+// SavedWindowRect persists bounds, visibility, and AlwaysOnTop across restarts.
+type SavedWindowRect struct {
+	X           int  `json:"x"`
+	Y           int  `json:"y"`
+	Width       int  `json:"width"`
+	Height      int  `json:"height"`
+	Visible     bool `json:"visible"`
+	AlwaysOnTop bool `json:"always_on_top"`
+}
+
+// LayoutSnapshot stores the geometry, workspace mode, and visibility of all studio windows.
+type LayoutSnapshot struct {
+	WorkspaceMode string                       `json:"workspace_mode,omitempty"`
+	Windows       map[WindowID]SavedWindowRect `json:"windows"`
+}
+
+// WindowManager coordinates creation, layout persistence, visibility toggling,
+// unlimited dynamic Preview windows, OS file drag-and-drop, and main-thread dispatch.
+type WindowManager struct {
+	mu             sync.RWMutex
+	state          *StudioState
+	wins           map[WindowID]*mygo.Window
+	visible        map[WindowID]bool
+	extraPreviews  map[WindowID]*mygo.Window
+	nextPreviewIdx int
+	editorEntered  bool
+	layoutPath     string
+	saved          LayoutSnapshot
+	stopCh         chan struct{}
+	quitting       bool
+	tickBusy       atomic.Bool
+}
+
+// NewWindowManager creates the multi-window orchestrator and loads any saved layout.
+func NewWindowManager(state *StudioState) *WindowManager {
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		cfgDir = "."
+	}
+	layoutPath := filepath.Join(cfgDir, "pvvviutls", "window_layout_v3.json")
+
+	wm := &WindowManager{
+		state:          state,
+		wins:           make(map[WindowID]*mygo.Window, 16),
+		visible:        make(map[WindowID]bool, 16),
+		extraPreviews:  make(map[WindowID]*mygo.Window),
+		nextPreviewIdx: 2,
+		layoutPath:     layoutPath,
+		saved:          defaultLayout(),
+		stopCh:         make(chan struct{}),
+	}
+	wm.loadLayout()
+	state.Manager = wm
+	return wm
+}
+
+func defaultLayout() LayoutSnapshot {
+	return LayoutSnapshot{
+		Windows: map[WindowID]SavedWindowRect{
+			WinPreview:      {X: 36, Y: 32, Width: 640, Height: 410, Visible: true, AlwaysOnTop: false},
+			WinPreview2:     {X: 690, Y: 40, Width: 520, Height: 340, Visible: false, AlwaysOnTop: false},
+			WinPatch:        {X: 692, Y: 32, Width: 820, Height: 410, Visible: true, AlwaysOnTop: false},
+			WinTimeline:     {X: 36, Y: 454, Width: 1040, Height: 400, Visible: true, AlwaysOnTop: false},
+			WinInspector:    {X: 1092, Y: 454, Width: 376, Height: 472, Visible: true, AlwaysOnTop: false},
+			WinMediaBin:     {X: 36, Y: 40, Width: 320, Height: 440, Visible: true, AlwaysOnTop: false},
+			WinEffects:      {X: 1470, Y: 32, Width: 300, Height: 460, Visible: true, AlwaysOnTop: false},
+			WinFlux:         {X: 1092, Y: 32, Width: 310, Height: 430, Visible: false, AlwaysOnTop: false},
+			WinCharacter:    {X: 1092, Y: 60, Width: 310, Height: 460, Visible: false, AlwaysOnTop: false},
+			WinPreviewCtrl:  {X: 700, Y: 454, Width: 300, Height: 380, Visible: false, AlwaysOnTop: false},
+			WinExport:       {X: 460, Y: 140, Width: 540, Height: 540, Visible: false, AlwaysOnTop: false},
+			WinWelcome:      {X: 380, Y: 80, Width: 620, Height: 640, Visible: true, AlwaysOnTop: false},
+			WinCompSettings: {X: 480, Y: 160, Width: 480, Height: 500, Visible: false, AlwaysOnTop: false},
+			WinSettings:     {X: 460, Y: 160, Width: 560, Height: 560, Visible: false, AlwaysOnTop: false},
+			WinDocked:       {X: 60, Y: 40, Width: 1380, Height: 840, Visible: false, AlwaysOnTop: false},
+		},
+	}
+}
+
+func (wm *WindowManager) loadLayout() {
+	data, err := os.ReadFile(wm.layoutPath)
+	if err != nil {
+		return
+	}
+	var snap LayoutSnapshot
+	if err := json.Unmarshal(data, &snap); err == nil && len(snap.Windows) > 0 {
+		if snap.WorkspaceMode == "docked" || snap.WorkspaceMode == "multi" {
+			wm.saved.WorkspaceMode = snap.WorkspaceMode
+		} else if d, ok := snap.Windows[WinDocked]; ok && d.Visible {
+			wm.saved.WorkspaceMode = "docked"
+		}
+		for k, v := range snap.Windows {
+			if v.Width >= 240 && v.Height >= 180 {
+				wm.saved.Windows[k] = v
+			}
+		}
+	}
+}
+
+// SaveLayout writes all window bounds, workspace mode, and visibility flags to disk.
+func (wm *WindowManager) SaveLayout() {
+	wm.mu.RLock()
+	if !wm.editorEntered {
+		wm.mu.RUnlock()
+		return
+	}
+	snap := LayoutSnapshot{
+		WorkspaceMode: wm.state.WorkspaceModeSig.Peek(),
+		Windows:       make(map[WindowID]SavedWindowRect, 16),
+	}
+	for id, prev := range wm.saved.Windows {
+		rec := prev
+		rec.Visible = wm.visible[id]
+		if w := wm.wins[id]; w != nil && !w.IsDestroyed() {
+			b := w.Bounds()
+			if b.Width >= 240 && b.Height >= 180 {
+				rec.X = b.X
+				rec.Y = b.Y
+				rec.Width = b.Width
+				rec.Height = b.Height
+			}
+			rec.AlwaysOnTop = w.IsAlwaysOnTop()
+		}
+		snap.Windows[id] = rec
+	}
+	wm.mu.RUnlock()
+
+	_ = os.MkdirAll(filepath.Dir(wm.layoutPath), 0o755)
+	if raw, err := json.MarshalIndent(snap, "", "  "); err == nil {
+		_ = os.WriteFile(wm.layoutPath, raw, 0o644)
+	}
+}
+
+func bindAdaptiveTheme(st *StudioState) {
+	darkTheme := theme.BuildMyGoTheme()
+	lightTheme := theme.BuildMyGoLightTheme()
+	c := ui.Current()
+	ui.Effect(func() {
+		if st.DarkThemeSig.Get() {
+			c.SetTheme(darkTheme)
+		} else {
+			c.SetTheme(lightTheme)
+		}
+	})
+}
+
+// OpenAll creates all native GPU windows. On startup, ONLY the Opening Panel (WinWelcome)
+// is displayed; editor windows appear ONLY after creating or opening a project via EnterEditor()!
+func (wm *WindowManager) OpenAll() {
+	dockedMode := wm.saved.WorkspaceMode == "docked" || wm.saved.Windows[WinDocked].Visible
+	if dockedMode {
+		wm.state.WorkspaceModeSig.Set("docked")
+	} else {
+		wm.state.WorkspaceModeSig.Set("multi")
+	}
+
+	wm.state.PreviewTopSig.Set(wm.saved.Windows[WinPreview].AlwaysOnTop)
+	wm.state.TimelineTopSig.Set(wm.saved.Windows[WinTimeline].AlwaysOnTop)
+	wm.state.PatchTopSig.Set(wm.saved.Windows[WinPatch].AlwaysOnTop)
+	wm.state.InspectorTopSig.Set(wm.saved.Windows[WinInspector].AlwaysOnTop)
+	wm.state.SettingsTopSig.Set(wm.saved.Windows[WinSettings].AlwaysOnTop)
+
+	showOnlyWelcome := wm.state.ShowWelcomeSig.Peek()
+	wm.editorEntered = !showOnlyWelcome
+
+	wm.createWindow(WinPreview, "PVVVIUTLS — Preview", 320, 220, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderPreviewWindow(wm.state, func() *mygo.Window { return wm.Window(WinPreview) })
+	})
+	wm.createWindow(WinPatch, "PVVVIUTLS — Node Editor", 420, 260, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderPatchWindow(wm.state, func() *mygo.Window { return wm.Window(WinPatch) })
+	})
+	wm.createWindow(WinInspector, "PVVVIUTLS — Inspector", 300, 260, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderInspectorWindow(wm.state, func() *mygo.Window { return wm.Window(WinInspector) })
+	})
+	wm.createWindow(WinMediaBin, "PVVVIUTLS — Project", 280, 280, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderMediaBinWindow(wm.state, func() *mygo.Window { return wm.Window(WinMediaBin) })
+	})
+	wm.createWindow(WinEffects, "PVVVIUTLS — Effects", 260, 280, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderEffectsWindow(wm.state, func() *mygo.Window { return wm.Window(WinEffects) })
+	})
+	wm.createWindow(WinFlux, "PVVVIUTLS — Curves & Align", 280, 360, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderFluxWindow(wm.state, func() *mygo.Window { return wm.Window(WinFlux) })
+	})
+	wm.createWindow(WinCharacter, "PVVVIUTLS — Typo", 280, 320, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderCharacterWindow(wm.state, func() *mygo.Window { return wm.Window(WinCharacter) })
+	})
+	wm.createWindow(WinPreviewCtrl, "PVVVIUTLS — Playback", 260, 300, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderPreviewCtrlWindow(wm.state, func() *mygo.Window { return wm.Window(WinPreviewCtrl) })
+	})
+	wm.createWindow(WinExport, "PVVVIUTLS — Export", 460, 420, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderExportWindow(wm.state, func() *mygo.Window { return wm.Window(WinExport) })
+	})
+	wm.createWindow(WinCompSettings, "PVVVIUTLS — Composition Settings", 440, 420, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderCompSettingsWindow(wm.state, func() *mygo.Window { return wm.Window(WinCompSettings) })
+	})
+	wm.createWindow(WinSettings, "PVVVIUTLS — Settings", 460, 420, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderSettingsWindow(wm.state, func() *mygo.Window { return wm.Window(WinSettings) })
+	})
+	wm.createWindow(WinDocked, "PVVVIUTLS — Workspace", 960, 620, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderDockedWindow(wm.state, func() *mygo.Window { return wm.Window(WinDocked) })
+	})
+	wm.createWindow(WinTimeline, "PVVVIUTLS — Timeline", 640, 260, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderTimelineWindow(wm.state, func() *mygo.Window { return wm.Window(WinTimeline) })
+	})
+	wm.createWindow(WinWelcome, "PVVVIUTLS — Start", 520, 480, !showOnlyWelcome, func() {
+		bindAdaptiveTheme(wm.state)
+		renderWelcomeWindow(wm.state, func() *mygo.Window { return wm.Window(WinWelcome) })
+	})
+
+	if !showOnlyWelcome {
+		wm.EnterEditor()
+	} else {
+		wm.SetVisible(WinWelcome, true)
+	}
+
+	go wm.runClockLoop()
+}
+
+// EnterEditor transitions cleanly from the Opening Panel into the full studio workspace.
+func (wm *WindowManager) EnterEditor() {
+	wm.mu.Lock()
+	wm.editorEntered = true
+	wm.mu.Unlock()
+
+	wm.state.ShowWelcomeSig.Set(false)
+	wm.SetVisible(WinWelcome, false)
+
+	if wm.state.WorkspaceModeSig.Peek() == "docked" {
+		wm.SetVisible(WinDocked, true)
+	} else {
+		wm.SetVisible(WinTimeline, true)
+		showOrDefault := func(id WindowID, fallback bool) {
+			if rec, ok := wm.saved.Windows[id]; ok {
+				wm.SetVisible(id, rec.Visible)
+			} else {
+				wm.SetVisible(id, fallback)
+			}
+		}
+		showOrDefault(WinPreview, true)
+		showOrDefault(WinPatch, true)
+		showOrDefault(WinInspector, true)
+		showOrDefault(WinMediaBin, true)
+		showOrDefault(WinEffects, true)
+		if !wm.IsVisible(WinPreview) && !wm.IsVisible(WinPatch) && !wm.IsVisible(WinInspector) {
+			wm.SetVisible(WinPreview, true)
+			wm.SetVisible(WinPatch, true)
+			wm.SetVisible(WinInspector, true)
+		}
+	}
+	wm.state.StartBackgroundCacher()
+}
+
+// OpenNewPreviewWindow spawns a brand-new independent Preview window (unlimited count!).
+// Each Preview window has its own Comp/Footage source selector, Zoom, Pin, and FileDrop handler.
+func (wm *WindowManager) OpenNewPreviewWindow(initialTarget string) WindowID {
+	wm.mu.Lock()
+	idx := wm.nextPreviewIdx
+	wm.nextPreviewIdx++
+	id := WindowID(fmt.Sprintf("preview-%d", idx))
+	wm.mu.Unlock()
+
+	title := fmt.Sprintf("PVVVIUTLS — Preview %d", idx)
+	label := fmt.Sprintf("Preview %d", idx)
+	targetSig := ui.NewSignal(initialTarget)
+	topSig := ui.NewSignal(false)
+
+	offset := ((idx - 2) % 6) * 34
+	pos := mygo.Point{X: 120 + offset, Y: 72 + offset}
+
+	var wRef *mygo.Window
+	opts := mygo.WindowOptions{
+		Title:           title,
+		Width:           560,
+		Height:          370,
+		Position:        &pos,
+		MinWidth:        320,
+		MinHeight:       220,
+		BackgroundColor: "#141416",
+		Hidden:          false,
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  int(theme.HeaderHeight),
+		Vibrancy:        mygo.VibrancyNone,
+		Content: ui.View(func() {
+			bindAdaptiveTheme(wm.state)
+			renderDynamicPreviewWindow(wm.state, label, targetSig, topSig, func() *mygo.Window { return wRef }, func() {
+				if wRef != nil && !wRef.IsDestroyed() {
+					wRef.Close()
+				}
+			})
+		}),
+	}
+
+	w := mygo.NewWindow(opts)
+	wRef = w
+	_ = w.SetIcon(assets.AppIconPNG)
+	w.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e != nil && len(e.Paths) > 0 {
+			wm.state.HandleDroppedFiles(e.Paths, true)
+		}
+	})
+	w.OnClose(func(e *mygo.CloseEvent) {
+		wm.mu.Lock()
+		delete(wm.extraPreviews, id)
+		wm.mu.Unlock()
+	})
+
+	wm.mu.Lock()
+	wm.extraPreviews[id] = w
+	wm.mu.Unlock()
+
+	wm.state.StatusSig.Set("Opened " + label)
+	return id
+}
+
+// ExtraPreviewCount reports how many dynamic secondary Preview windows are currently open.
+func (wm *WindowManager) ExtraPreviewCount() int {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	return len(wm.extraPreviews)
+}
+
+// HitTestFXDropTarget finds the front-most visible studio window & exact Timeline layer clip
+// directly beneath the OS mouse cursor during an effect drag-and-drop operation.
+func (wm *WindowManager) HitTestFXDropTarget() (WindowID, string) {
+	if wm == nil {
+		return "", ""
+	}
+	wm.mu.RLock()
+	candidates := make(map[WindowID]*mygo.Window, 6+len(wm.extraPreviews))
+	for _, id := range []WindowID{WinTimeline, WinInspector, WinPreview, WinDocked} {
+		if wm.visible[id] {
+			if w := wm.wins[id]; w != nil && !w.IsDestroyed() {
+				candidates[id] = w
+			}
+		}
+	}
+	for id, w := range wm.extraPreviews {
+		if w != nil && !w.IsDestroyed() {
+			candidates[id] = w
+		}
+	}
+	wm.mu.RUnlock()
+
+	winID, dipX, dipY, dipW, dipH, ok := hitTestWindowUnderCursor(candidates)
+	if !ok {
+		return "", ""
+	}
+
+	resolveTimelineRow := func(relY float32) string {
+		if relY < 0 {
+			return wm.state.resolveEffectTargetClip("")
+		}
+		rows := buildAERows(wm.state)
+		for _, r := range rows {
+			if relY >= r.y && relY < r.y+r.h && r.clip != nil {
+				return r.clip.ID
+			}
+		}
+		return wm.state.resolveEffectTargetClip("")
+	}
+
+	switch winID {
+	case WinTimeline:
+		// Header (36) + Transport (34) + FilterBar (30) + Ruler (30) = 130 DIPs
+		topOffset := theme.HeaderHeight + 34 + 30 + aeRulerTotalH
+		relY := dipY - topOffset + wm.state.TimelineScrollYSig.Peek()
+		return WinTimeline, resolveTimelineRow(relY)
+	case WinInspector:
+		return WinInspector, wm.state.resolveEffectTargetClip("")
+	case WinDocked:
+		lay := wm.state.ActiveLayoutSig.Peek()
+		timelineTop := dipH - lay.BottomH - 24
+		if dipY >= timelineTop {
+			relY := (dipY - timelineTop) - (34 + 30 + aeRulerTotalH) + wm.state.TimelineScrollYSig.Peek()
+			return WinTimeline, resolveTimelineRow(relY)
+		}
+		if dipX >= dipW-lay.RightWidth {
+			return WinInspector, wm.state.resolveEffectTargetClip("")
+		}
+		if dipX >= lay.LeftWidth {
+			return WinPreview, wm.state.resolveEffectTargetClip("")
+		}
+		return "", ""
+	default:
+		// Primary Preview or any dynamic Preview window
+		return winID, wm.state.resolveEffectTargetClip("")
+	}
+}
+
+// SetWorkspaceMode switches live between "multi" (default independent windows)
+// and "docked" (unified single-window workspace) without losing state.
+func (wm *WindowManager) SetWorkspaceMode(mode string) {
+	if mode != "docked" {
+		mode = "multi"
+	}
+	wm.state.WorkspaceModeSig.Set(mode)
+	if !wm.editorEntered {
+		return
+	}
+	if mode == "docked" {
+		wm.SetVisible(WinPreview, false)
+		wm.SetVisible(WinPatch, false)
+		wm.SetVisible(WinInspector, false)
+		wm.SetVisible(WinMediaBin, false)
+		wm.SetVisible(WinEffects, false)
+		wm.SetVisible(WinFlux, false)
+		wm.SetVisible(WinCharacter, false)
+		wm.SetVisible(WinPreviewCtrl, false)
+		wm.SetVisible(WinTimeline, false)
+		wm.SetVisible(WinDocked, true)
+		wm.state.StatusSig.Set("Switched to Single Window workspace")
+	} else {
+		wm.SetVisible(WinDocked, false)
+		wm.SetVisible(WinPreview, true)
+		wm.SetVisible(WinPatch, true)
+		wm.SetVisible(WinInspector, true)
+		wm.SetVisible(WinMediaBin, true)
+		wm.SetVisible(WinEffects, true)
+		wm.SetVisible(WinTimeline, true)
+		wm.state.StatusSig.Set("Switched to Multi-Window workspace")
+	}
+}
+
+func (wm *WindowManager) createWindow(id WindowID, title string, minW, minH int, hidden bool, view func()) {
+	rec, hasRec := wm.saved.Windows[id]
+	if !hasRec {
+		rec = defaultLayout().Windows[id]
+	}
+	if rec.Width < minW {
+		rec.Width = minW
+	}
+	if rec.Height < minH {
+		rec.Height = minH
+	}
+	pos := mygo.Point{X: rec.X, Y: rec.Y}
+
+	opts := mygo.WindowOptions{
+		Title:           title,
+		Width:           rec.Width,
+		Height:          rec.Height,
+		Position:        &pos,
+		MinWidth:        minW,
+		MinHeight:       minH,
+		AlwaysOnTop:     rec.AlwaysOnTop,
+		BackgroundColor: "#202020",
+		StateKey:        "avvvi-v4-" + string(id),
+		Hidden:          hidden,
+		Content:         ui.View(view),
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  int(theme.HeaderHeight),
+		Vibrancy:        wm.state.BackdropSig.Peek(),
+	}
+
+	w := mygo.NewWindow(opts)
+	_ = w.SetIcon(assets.AppIconPNG)
+	wm.mu.Lock()
+	wm.wins[id] = w
+	wm.visible[id] = !hidden
+	wm.mu.Unlock()
+
+	// Wire native Windows Explorer drag-and-drop onto EVERY studio window!
+	addToTimeline := id != WinMediaBin
+	w.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e != nil && len(e.Paths) > 0 {
+			wm.state.HandleDroppedFiles(e.Paths, addToTimeline)
+		}
+	})
+
+	w.OnClose(func(e *mygo.CloseEvent) {
+		wm.SaveLayout()
+		if id == WinWelcome && !wm.editorEntered {
+			wm.Shutdown()
+			return
+		}
+		if id == WinTimeline || id == WinDocked {
+			wm.Shutdown()
+			return
+		}
+		if !wm.isQuitting() {
+			e.PreventDefault()
+			wm.SetVisible(id, false)
+		}
+	})
+}
+
+func (wm *WindowManager) isQuitting() bool {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	return wm.quitting
+}
+
+// Window returns the *mygo.Window for id.
+func (wm *WindowManager) Window(id WindowID) *mygo.Window {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	if w, ok := wm.wins[id]; ok {
+		return w
+	}
+	return wm.extraPreviews[id]
+}
+
+// IsVisible returns whether the specified independent window is currently shown.
+func (wm *WindowManager) IsVisible(id WindowID) bool {
+	wm.mu.RLock()
+	defer wm.mu.RUnlock()
+	return wm.visible[id]
+}
+
+// SetVisible shows or hides an independent window and updates its reactive visibility Signal.
+func (wm *WindowManager) SetVisible(id WindowID, show bool) {
+	wm.mu.Lock()
+	wm.visible[id] = show
+	w := wm.wins[id]
+	wm.mu.Unlock()
+
+	switch id {
+	case WinPreview:
+		wm.state.PreviewVisSig.Set(show)
+	case WinPatch:
+		wm.state.PatchVisSig.Set(show)
+	case WinInspector:
+		wm.state.InspectorVisSig.Set(show)
+	case WinMediaBin:
+		wm.state.MediaVisSig.Set(show)
+	case WinEffects:
+		wm.state.EffectsVisSig.Set(show)
+	case WinFlux:
+		wm.state.FluxVisSig.Set(show)
+	case WinCharacter:
+		wm.state.CharacterVisSig.Set(show)
+	case WinPreviewCtrl:
+		wm.state.PreviewCtrlVisSig.Set(show)
+	case WinExport:
+		wm.state.ExportVisSig.Set(show)
+	case WinWelcome:
+		wm.state.WelcomeVisSig.Set(show)
+	case WinCompSettings:
+		wm.state.CompSettingsVisSig.Set(show)
+	case WinSettings:
+		wm.state.SettingsVisSig.Set(show)
+	}
+
+	if w != nil && !w.IsDestroyed() {
+		if show {
+			w.Show()
+			w.Focus()
+		} else {
+			w.Hide()
+		}
+	}
+}
+
+// ToggleWindow toggles visibility of a secondary independent window.
+func (wm *WindowManager) ToggleWindow(id WindowID) {
+	wm.SetVisible(id, !wm.IsVisible(id))
+}
+
+// ApplyBackdrop updates Windows 11 DWM vibrancy material on all Mica-enabled studio windows.
+func (wm *WindowManager) ApplyBackdrop(v mygo.Vibrancy) {
+	wm.mu.RLock()
+	targets := []*mygo.Window{
+		wm.wins[WinTimeline], wm.wins[WinPatch], wm.wins[WinInspector],
+		wm.wins[WinMediaBin], wm.wins[WinEffects], wm.wins[WinFlux],
+		wm.wins[WinCharacter], wm.wins[WinPreviewCtrl], wm.wins[WinWelcome],
+		wm.wins[WinCompSettings], wm.wins[WinExport], wm.wins[WinSettings], wm.wins[WinDocked],
+	}
+	wm.mu.RUnlock()
+	for _, w := range targets {
+		if w != nil && !w.IsDestroyed() {
+			w.SetVibrancy(v)
+		}
+	}
+}
+
+func (wm *WindowManager) primaryWindow() *mygo.Window {
+	if !wm.editorEntered {
+		if w := wm.Window(WinWelcome); w != nil && !w.IsDestroyed() {
+			return w
+		}
+	}
+	if wm.state.WorkspaceModeSig.Peek() == "docked" {
+		if w := wm.Window(WinDocked); w != nil && !w.IsDestroyed() {
+			return w
+		}
+	}
+	if w := wm.Window(WinTimeline); w != nil && !w.IsDestroyed() {
+		return w
+	}
+	return wm.Window(WinDocked)
+}
+
+// RunOnMain safely executes fn synchronously on MyGo's main UI thread.
+func (wm *WindowManager) RunOnMain(fn func()) {
+	primary := wm.primaryWindow()
+	if primary != nil && !primary.IsDestroyed() {
+		done := make(chan struct{})
+		primary.Update(func() {
+			fn()
+			close(done)
+		})
+		<-done
+		return
+	}
+	fn()
+}
+
+// RunOnMainAsync schedules fn on the UI thread without blocking the calling background worker.
+func (wm *WindowManager) RunOnMainAsync(fn func()) {
+	primary := wm.primaryWindow()
+	if primary != nil && !primary.IsDestroyed() {
+		primary.Update(fn)
+	}
+}
+
+func (wm *WindowManager) runClockLoop() {
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-wm.stopCh:
+			return
+		case now := <-ticker.C:
+			primary := wm.primaryWindow()
+			if primary == nil || primary.IsDestroyed() {
+				continue
+			}
+			if !wm.tickBusy.CompareAndSwap(false, true) {
+				continue
+			}
+			primary.Update(func() {
+				defer wm.tickBusy.Store(false)
+				wm.state.AdvancePlayback(now)
+			})
+		}
+	}
+}
+
+// Shutdown persists layout, stops background caching & playback, closes workers, and quits the app.
+func (wm *WindowManager) Shutdown() {
+	wm.mu.Lock()
+	if wm.quitting {
+		wm.mu.Unlock()
+		return
+	}
+	wm.quitting = true
+	close(wm.stopCh)
+	extras := make([]*mygo.Window, 0, len(wm.extraPreviews))
+	for _, w := range wm.extraPreviews {
+		extras = append(extras, w)
+	}
+	wm.mu.Unlock()
+
+	for _, w := range extras {
+		if w != nil && !w.IsDestroyed() {
+			w.Close()
+		}
+	}
+
+	wm.state.FlushAutoSave()
+	wm.state.StopBackgroundCacher()
+	wm.SaveLayout()
+	wm.state.Exporter.Cancel()
+	wm.state.Supervisor.ShutdownAll()
+	mygo.App.Quit()
+}

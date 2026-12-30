@@ -1,0 +1,29 @@
+# Build outputs & portable release packages
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.zip
+dist/
+bin/*.exe
+
+# Third-party binary plugins & local media
+plugins/*.aex
+plugins/*.ofx
+plugins/*.plugin
+plugins/*.auf2
+*.aex
+*.ofx
+*.pvv
+*.mp4
+*.mov
+*.mkv
+*.png
+!internal/assets/icon.png
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
