@@ -215,7 +215,7 @@ func NewStudioStateEmpty() *StudioState {
 
 func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState {
 	eval := engine.NewEvaluator()
-	cache := engine.NewFrameCache(256)
+	cache := engine.NewFrameCache(0) // Unlimited RAM Preview Cache by default
 	sup := ipc.NewSupervisor()
 	reg := plugins.NewRegistry()
 
@@ -260,7 +260,7 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		Preview2TargetSig:     ui.NewSignal(""),
 		ShowWelcomeSig:        ui.NewSignal(!autoPlay),
 		ProxyScaleSig:         ui.NewSignal(engine.ProxyFull),
-		RAMCacheMB:            256,
+		RAMCacheMB:            0, // 0 = Unlimited
 		CacheRevSig:           ui.NewSignal(0),
 		PluginRevSig:          ui.NewSignal(0),
 		MediaRevSig:           ui.NewSignal(0),

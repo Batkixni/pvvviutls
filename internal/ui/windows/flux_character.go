@@ -497,6 +497,12 @@ func renderPreviewCtrlBody(st *StudioState) {
 				ui.Text(func() string {
 					_ = st.CacheRevSig.Get()
 					n, used, lim := st.Cache.Stats()
+					if lim <= 0 {
+						if used >= 1024 {
+							return fmt.Sprintf("RAM %df · %.2fGB / ∞", n, used/1024.0)
+						}
+						return fmt.Sprintf("RAM %df · %.0fMB / ∞", n, used)
+					}
 					return fmt.Sprintf("RAM %df · %.0f / %.0fMB", n, used, lim)
 				}).Style(theme.StyleMonoTabular, s.FontSize(theme.TextXS), s.TextColor(s.Hex("#34D399")))
 				components.FluentCommandButton(nil, "Purge", components.ButtonSubtle, st.PurgeRAMCache)

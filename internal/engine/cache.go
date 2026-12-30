@@ -53,13 +53,14 @@ type FrameCache struct {
 	lru      *list.List // front = most recently used
 }
 
-// NewFrameCache creates a RAM Preview Cache capped at maxMB megabytes (default 256MB).
+// NewFrameCache creates a RAM Preview Cache. Pass maxMB <= 0 for Unlimited RAM caching.
 func NewFrameCache(maxMB int) *FrameCache {
-	if maxMB < 32 {
-		maxMB = 256
+	var maxBytes int64
+	if maxMB > 0 {
+		maxBytes = int64(maxMB) * 1024 * 1024
 	}
 	fc := &FrameCache{
-		maxBytes: int64(maxMB) * 1024 * 1024,
+		maxBytes: maxBytes,
 		entries:  make(map[cacheKey]*list.Element, 320),
 		lru:      list.New(),
 	}
@@ -72,14 +73,15 @@ func (fc *FrameCache) Generation() uint64 {
 	return fc.gen.Load()
 }
 
-// SetLimitMB updates the RAM cache memory ceiling and evicts excess entries immediately.
+// SetLimitMB updates the RAM cache memory ceiling (mb <= 0 means Unlimited) and evicts excess entries immediately.
 func (fc *FrameCache) SetLimitMB(mb int) {
-	if mb < 32 {
-		mb = 32
-	}
 	fc.mu.Lock()
-	fc.maxBytes = int64(mb) * 1024 * 1024
-	fc.evictLocked()
+	if mb <= 0 {
+		fc.maxBytes = 0
+	} else {
+		fc.maxBytes = int64(mb) * 1024 * 1024
+		fc.evictLocked()
+	}
 	fc.mu.Unlock()
 }
 
@@ -162,6 +164,9 @@ func (fc *FrameCache) Put(frame int, proxy ProxyScale, gen uint64, w, h int, src
 }
 
 func (fc *FrameCache) evictLocked() {
+	if fc.maxBytes <= 0 {
+		return
+	}
 	for fc.curBytes > fc.maxBytes && fc.lru.Len() > 1 {
 		back := fc.lru.Back()
 		if back == nil {

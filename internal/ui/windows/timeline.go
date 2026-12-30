@@ -702,6 +702,9 @@ func renderAETransportBar(st *StudioState) {
 			ui.Text(func() string {
 				_ = st.CacheRevSig.Get()
 				n, usedMB, _ := st.Cache.Stats()
+				if usedMB >= 1024 {
+					return fmt.Sprintf("RAM %df · %.2fGB", n, usedMB/1024.0)
+				}
 				return fmt.Sprintf("RAM %df · %.0fMB", n, usedMB)
 			}).Style(
 				theme.StyleMonoTabular,

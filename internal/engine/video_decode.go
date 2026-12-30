@@ -129,15 +129,27 @@ type videoDecodePool struct {
 	failed   map[string]bool
 	inflight map[string]*sync.Mutex // per-path decode lock so scrubbing doesn't spawn concurrent ffmpegs
 	stamp    uint64
-	maxBytes int
-	curBytes int
+	maxBytes int64 // <= 0 means Unlimited
+	curBytes int64
 }
 
 var globalVideoCache = &videoDecodePool{
 	entries:  make(map[videoCacheKey]*videoFrameEntry, 128),
 	failed:   make(map[string]bool),
 	inflight: make(map[string]*sync.Mutex),
-	maxBytes: 96 * 1024 * 1024, // 96 MB bounded video frame LRU cache
+	maxBytes: 0, // Unlimited by default (scales with RAM Cache setting)
+}
+
+// SetVideoCacheLimitMB configures the decoded video frame cache ceiling (mb <= 0 means Unlimited).
+func SetVideoCacheLimitMB(mb int) {
+	globalVideoCache.mu.Lock()
+	if mb <= 0 {
+		globalVideoCache.maxBytes = 0
+	} else {
+		globalVideoCache.maxBytes = int64(mb) * 1024 * 1024
+		globalVideoCache.evictLocked()
+	}
+	globalVideoCache.mu.Unlock()
 }
 
 // ClearVideoCache evicts all decoded video frames from memory.
@@ -177,13 +189,18 @@ func (vp *videoDecodePool) put(path string, frame, w, h int, px []byte) {
 	defer vp.mu.Unlock()
 	k := videoCacheKey{path: path, frame: frame}
 	if old, ok := vp.entries[k]; ok {
-		vp.curBytes -= len(old.pixels)
+		vp.curBytes -= int64(len(old.pixels))
 	}
 	vp.stamp++
 	vp.entries[k] = &videoFrameEntry{w: w, h: h, pixels: px, stamp: vp.stamp}
-	vp.curBytes += len(px)
+	vp.curBytes += int64(len(px))
+	vp.evictLocked()
+}
 
-	// Evict oldest frames when exceeding budget
+func (vp *videoDecodePool) evictLocked() {
+	if vp.maxBytes <= 0 {
+		return
+	}
 	for vp.curBytes > vp.maxBytes && len(vp.entries) > 8 {
 		var oldestKey videoCacheKey
 		var oldestStamp uint64 = ^uint64(0)
@@ -194,7 +211,7 @@ func (vp *videoDecodePool) put(path string, frame, w, h int, px []byte) {
 			}
 		}
 		if ev, ok := vp.entries[oldestKey]; ok {
-			vp.curBytes -= len(ev.pixels)
+			vp.curBytes -= int64(len(ev.pixels))
 			delete(vp.entries, oldestKey)
 		} else {
 			break

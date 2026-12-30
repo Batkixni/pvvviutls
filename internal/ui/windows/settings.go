@@ -106,25 +106,56 @@ func renderSettingsWindow(st *StudioState, win func() *mygo.Window) {
 		}
 	})
 
-	ramOpt := ui.NewSignal("256 MB")
+	ramLabel := func(mb int) string {
+		switch mb {
+		case 0:
+			return "Unlimited"
+		case 512:
+			return "512 MB"
+		case 1024:
+			return "1 GB"
+		case 2048:
+			return "2 GB"
+		case 4096:
+			return "4 GB"
+		case 8192:
+			return "8 GB"
+		case 16384:
+			return "16 GB"
+		case 32768:
+			return "32 GB"
+		default:
+			return "Unlimited"
+		}
+	}
+	ramOpt := ui.NewSignal(ramLabel(st.RAMCacheMB))
 	ui.Watch(ramOpt.Get, func(lbl, prev string) {
 		if prev == "" || lbl == prev {
 			return
 		}
+		mb := 0
 		switch lbl {
-		case "128 MB":
-			st.RAMCacheMB = 128
-			st.Cache.SetLimitMB(128)
 		case "512 MB":
-			st.RAMCacheMB = 512
-			st.Cache.SetLimitMB(512)
-		case "1024 MB":
-			st.RAMCacheMB = 1024
-			st.Cache.SetLimitMB(1024)
-		default:
-			st.RAMCacheMB = 256
-			st.Cache.SetLimitMB(256)
+			mb = 512
+		case "1 GB":
+			mb = 1024
+		case "2 GB":
+			mb = 2048
+		case "4 GB":
+			mb = 4096
+		case "8 GB":
+			mb = 8192
+		case "16 GB":
+			mb = 16384
+		case "32 GB":
+			mb = 32768
+		default: // Unlimited
+			mb = 0
 		}
+		st.RAMCacheMB = mb
+		st.Cache.SetLimitMB(mb)
+		engine.SetVideoCacheLimitMB(mb)
+		st.CacheRevSig.Update(func(v int) int { return v + 1 })
 		st.StatusSig.Set("RAM cache limit set to " + lbl)
 	})
 
@@ -175,7 +206,7 @@ func renderSettingsWindow(st *StudioState, win func() *mygo.Window) {
 				})
 				settingsRow(func() string { return st.T("set.ram_limit") }, func() {
 					ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
-						ui.Select(ramOpt, []string{"128 MB", "256 MB", "512 MB", "1024 MB"}).
+						ui.Select(ramOpt, []string{"Unlimited", "512 MB", "1 GB", "2 GB", "4 GB", "8 GB", "16 GB", "32 GB"}).
 							Label("RAM Limit").
 							Style(s.Width(116))
 						components.FluentCommandButton(nil, func() string { return st.T("menu.purge_ram") }, components.ButtonNeutral, st.PurgeRAMCache)
