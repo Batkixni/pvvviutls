@@ -122,6 +122,7 @@ func (s *StudioState) CreateNewProject(projName, compName string, w, h int, fps 
 	s.StackTopFirstSig.Set(stackTop)
 	s.MotionBlurSig.Set(false)
 	s.PlayingSig.Set(false)
+	s.SyncAudioPlayback()
 	s.FrameSig.Set(0)
 	s.FPSSig.Set(fps)
 	s.WorkStartSig.Set(0)
@@ -146,6 +147,7 @@ func (s *StudioState) CreateNewProject(projName, compName string, w, h int, fps 
 	s.previewBitmap = ui.NewBitmap(s.previewRGBA)
 	s.Cache.Invalidate()
 	engine.ClearVideoCache()
+	engine.ClearAudioCache()
 
 	s.MediaRevSig.Update(func(v int) int { return v + 1 })
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
@@ -274,7 +276,7 @@ func (s *StudioState) HandleDroppedFiles(paths []string, addToTimeline bool) int
 				imported++
 			}
 		case ext == ".mp4" || ext == ".mov" || ext == ".mkv" || ext == ".webm" || ext == ".avi" ||
-			ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".wav" || ext == ".mp3" || ext == ".flac" || ext == ".ogg" || ext == ".m4a":
+			ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".wav" || ext == ".mp3" || ext == ".flac" || ext == ".ogg" || ext == ".m4a" || ext == ".aac":
 			if n := s.ImportMediaFiles([]string{p}, addToTimeline); n > 0 {
 				imported += n
 			}

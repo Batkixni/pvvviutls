@@ -58,5 +58,7 @@ var (
 	IconStopwatch    = fluentIcon(`<circle cx="8" cy="9" r="4.8"/><path d="M8 9V6.5M6.2 2.2h3.6M8 2.2v2"/>`)
 	IconDiamond      = fluentFilledIcon(`<path d="M8 3 13 8 8 13 3 8Z"/>`)
 	IconSettings     = fluentIcon(`<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/>`)
+	IconVolumeOn     = fluentIcon(`<path d="M2.5 6.2h2.6l3.3-2.8v9.2L5.1 9.8H2.5V6.2Z"/><path d="M10.8 5.5a3.5 3.5 0 0 1 0 5M12.6 3.7a6 6 0 0 1 0 8.6"/>`)
+	IconVolumeMute   = fluentIcon(`<path d="M2.5 6.2h2.6l3.3-2.8v9.2L5.1 9.8H2.5V6.2Z"/><path d="m10.5 5.8 3.5 4.4M14 5.8l-3.5 4.4"/>`)
 	IconTerminal     = fluentIcon(`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m4.8 6.3 2.2 1.7-2.2 1.7M8.2 9.7h3"/>`)
 )

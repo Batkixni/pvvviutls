@@ -70,8 +70,16 @@ func LoadMediaAsset(id, path string) (*MediaAsset, error) {
 			asset.FPS = 30
 			asset.DurationFrames = 180
 		}
-	case ".wav", ".mp3", ".flac", ".ogg", ".m4a":
+		PreloadAudioAsync(path, nil)
+	case ".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac":
 		asset.Kind = MediaAudio
+		asset.FPS = 60
+		if durSec := ProbeAudioDurationSec(path); durSec > 0 {
+			asset.DurationFrames = int(durSec*60.0 + 0.5)
+		} else {
+			asset.DurationFrames = 300
+		}
+		PreloadAudioAsync(path, nil)
 	default:
 		asset.Kind = MediaImage
 		if err := asset.DecodeImage(); err != nil {
@@ -135,11 +143,19 @@ func (a *MediaAsset) DecodeImage() error {
 	return nil
 }
 
-// HydrateMedia re-decodes image assets referenced in a loaded .pvv project.
+// HydrateMedia re-decodes image assets and preloads audio tracks referenced in a loaded .pvv project.
 func (p *Project) HydrateMedia() {
 	for _, a := range p.Media {
-		if a != nil && a.Kind == MediaImage && len(a.Pixels) == 0 && a.Path != "" {
-			_ = a.DecodeImage()
+		if a == nil || a.Path == "" {
+			continue
+		}
+		switch a.Kind {
+		case MediaImage:
+			if len(a.Pixels) == 0 {
+				_ = a.DecodeImage()
+			}
+		case MediaAudio, MediaVideo:
+			PreloadAudioAsync(a.Path, nil)
 		}
 	}
 }

@@ -773,6 +773,9 @@ func (wm *WindowManager) Shutdown() {
 	}
 
 	wm.state.FlushAutoSave()
+	if wm.state.Audio != nil {
+		wm.state.Audio.Close()
+	}
 	wm.state.StopBackgroundCacher()
 	wm.SaveLayout()
 	wm.state.Exporter.Cancel()

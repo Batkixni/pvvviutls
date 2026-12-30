@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"avvvi/internal/audio"
 	"avvvi/internal/engine"
 	"avvvi/internal/export"
 	"avvvi/internal/i18n"
@@ -40,10 +41,16 @@ type StudioState struct {
 	Project    *engine.Project
 	Evaluator  *engine.Evaluator
 	Cache      *engine.FrameCache
+	Audio      *audio.Player
 	Supervisor *ipc.Supervisor
 	Exporter   *export.Pipeline
 	Plugins    *plugins.Registry
 	Manager    *WindowManager
+
+	// Audio Controls
+	AudioMutedSig   *ui.Signal[bool]
+	AudioVolumeSig  *ui.Signal[float64]
+	audioWasPlaying bool
 
 	// Workspace & Performance Signals
 	WorkspaceModeSig  *ui.Signal[string]            // "multi" (default) | "docked" (single-window)
@@ -235,6 +242,8 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		Supervisor:            sup,
 		Exporter:              export.NewPipeline(),
 		Plugins:               reg,
+		AudioMutedSig:         ui.NewSignal(false),
+		AudioVolumeSig:        ui.NewSignal(1.0),
 		WorkspaceModeSig:      ui.NewSignal("multi"),
 		DockedStageTabSig:     ui.NewSignal("split"),
 		ActiveLayoutSig:       ui.NewSignal(DefaultWorkspacePresets()[0]),
@@ -364,6 +373,9 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 	}
 
 	proj.EnsureComps()
+	s.Audio = audio.NewPlayer(engine.AudioSampleRate, func(startSample int64, numFrames int, out []int16, masterGain float64) (bool, float32, float32) {
+		return engine.MixAudioWindow(s.Project, startSample, numFrames, out, masterGain, false)
+	})
 	s.LoadWorkspacePresets()
 	s.ActiveCompSig.Set(proj.ActiveCompID)
 	s.renderReqFrame.Store(-1)
@@ -1045,6 +1057,7 @@ func (s *StudioState) BeginInteractiveDrag() {
 	if s.interactiveDragging.CompareAndSwap(false, true) {
 		s.PushUndo()
 		s.PlayingSig.Set(false)
+		s.SyncAudioPlayback()
 	}
 }
 
@@ -1230,6 +1243,50 @@ func (s *StudioState) MarkDirty() {
 	s.ScheduleAutoSave()
 }
 
+// SyncAudioPlayback starts or stops the native Windows audio output stream to match PlayingSig.
+func (s *StudioState) SyncAudioPlayback() {
+	if s.Audio == nil {
+		return
+	}
+	playing := s.PlayingSig.Peek()
+	rate := s.PlaybackRateSig.Peek()
+	if playing && rate > 0 {
+		s.audioWasPlaying = true
+		s.Audio.Start(s.FrameSig.Peek(), s.WorkStartSig.Peek(), s.WorkEndSig.Peek(), s.Project.FPS)
+	} else {
+		s.audioWasPlaying = false
+		s.Audio.Stop()
+	}
+}
+
+// ToggleAudioMute mutes or unmutes studio master audio output.
+func (s *StudioState) ToggleAudioMute() {
+	next := !s.AudioMutedSig.Peek()
+	s.AudioMutedSig.Set(next)
+	if s.Audio != nil {
+		s.Audio.SetMuted(next)
+	}
+	if next {
+		s.StatusSig.Set("Audio muted")
+	} else {
+		s.StatusSig.Set("Audio unmuted")
+	}
+}
+
+// SetMasterVolume sets studio master audio playback gain (0.0 .. 1.5).
+func (s *StudioState) SetMasterVolume(v float64) {
+	if v < 0 {
+		v = 0
+	}
+	if v > 1.5 {
+		v = 1.5
+	}
+	s.AudioVolumeSig.Set(v)
+	if s.Audio != nil {
+		s.Audio.SetMasterVolume(v)
+	}
+}
+
 // SeekFrame moves the playhead deterministically to frame.
 func (s *StudioState) SeekFrame(frame int) {
 	if s.Project.DurationFrames > 0 {
@@ -1241,12 +1298,16 @@ func (s *StudioState) SeekFrame(frame int) {
 		}
 	}
 	s.FrameSig.Set(frame)
+	if s.Audio != nil && s.PlayingSig.Peek() && s.PlaybackRateSig.Peek() > 0 {
+		s.Audio.Seek(frame, s.WorkStartSig.Peek(), s.WorkEndSig.Peek(), s.Project.FPS)
+	}
 	s.RenderPreviewFrame()
 }
 
 // StepFrame advances or rewinds by delta frames and pauses playback.
 func (s *StudioState) StepFrame(delta int) {
 	s.PlayingSig.Set(false)
+	s.SyncAudioPlayback()
 	next := s.FrameSig.Peek() + delta
 	if s.Project.DurationFrames > 0 {
 		next = (next%s.Project.DurationFrames + s.Project.DurationFrames) % s.Project.DurationFrames
@@ -1254,12 +1315,13 @@ func (s *StudioState) StepFrame(delta int) {
 	s.SeekFrame(next)
 }
 
-// TogglePlay toggles live 60fps playback.
+// TogglePlay toggles live 60fps playback (with synchronized real-time Windows audio!).
 func (s *StudioState) TogglePlay() {
 	s.PlaybackRateSig.Set(1.0)
 	s.PlayingSig.Update(func(v bool) bool { return !v })
 	s.lastTick = time.Now()
 	s.frameAccum = 0
+	s.SyncAudioPlayback()
 }
 
 // SelectClip selects a clip and synchronizes its linked DAG node.
@@ -2158,11 +2220,20 @@ func (s *StudioState) BuildCommands() []components.CommandItem {
 	return items
 }
 
-// AdvancePlayback updates FrameSig within the Work Area while Playing.
+// AdvancePlayback updates FrameSig within the Work Area while Playing and keeps real-time audio locked in sync.
 func (s *StudioState) AdvancePlayback(now time.Time) bool {
 	if !s.PlayingSig.Peek() {
+		if s.audioWasPlaying {
+			s.audioWasPlaying = false
+			if s.Audio != nil {
+				s.Audio.Stop()
+			}
+		}
 		s.lastTick = now
 		return false
+	}
+	if !s.audioWasPlaying && s.PlaybackRateSig.Peek() > 0 {
+		s.SyncAudioPlayback()
 	}
 	dt := now.Sub(s.lastTick).Seconds()
 	s.lastTick = now
@@ -2201,10 +2272,15 @@ func (s *StudioState) AdvancePlayback(now time.Time) bool {
 	}
 	span := we - ws
 	cur := s.FrameSig.Peek() + steps
+	wrapped := false
 	if cur < ws || cur >= we {
 		cur = ws + (((cur - ws) % span) + span) % span
+		wrapped = true
 	}
 	s.FrameSig.Set(cur)
+	if wrapped && s.Audio != nil && rate > 0 {
+		s.Audio.Seek(cur, ws, we, fps)
+	}
 	s.RenderPreviewFrame()
 
 	s.fpsSamples++

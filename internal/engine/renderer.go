@@ -797,6 +797,10 @@ func (e *Evaluator) EvaluateScene(p *Project, sc *Scene, frame int, dst *SceneSt
 
 		if c.AssetID != "" {
 			if asset := p.MediaByID(c.AssetID); asset != nil {
+				if asset.Kind == MediaAudio {
+					// Pure audio clips play through the real-time audio mixer and never draw visual overlays.
+					continue
+				}
 				if asset.Kind == MediaVideo {
 					if vw, vh, vpx := VideoFrameAt(asset, localFrame, fps); vw > 0 && vh > 0 && len(vpx) > 0 {
 						ec.AssetW = vw

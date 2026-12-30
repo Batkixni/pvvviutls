@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,6 +134,18 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 	startTime := time.Now()
 	total := opts.EndFrame - opts.StartFrame
 
+	codec := strings.ToLower(opts.Codec)
+	var tmpAudioWAV string
+	hasAudio := false
+	if codec != "gif" && codec != "png_seq" {
+		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("pvvviutls_export_audio_%d.wav", time.Now().UnixNano()))
+		if ok, err := engine.RenderAudioWAV(project, opts.StartFrame, opts.EndFrame, opts.FPS, tmpPath); err == nil && ok {
+			tmpAudioWAV = tmpPath
+			hasAudio = true
+			defer os.Remove(tmpAudioWAV)
+		}
+	}
+
 	args := []string{
 		"-y",
 		"-f", "rawvideo",
@@ -140,11 +154,22 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		"-r", strconv.FormatFloat(opts.FPS, 'f', -1, 64),
 		"-i", "pipe:0",
 	}
-	switch strings.ToLower(opts.Codec) {
+	if hasAudio {
+		args = append(args, "-i", tmpAudioWAV, "-map", "0:v:0", "-map", "1:a:0")
+	}
+	switch codec {
 	case "vp9":
-		args = append(args, "-c:v", "libvpx-vp9", "-crf", strconv.Itoa(opts.CRF), "-b:v", "0", "-pix_fmt", "yuva420p", opts.OutputPath)
+		args = append(args, "-c:v", "libvpx-vp9", "-crf", strconv.Itoa(opts.CRF), "-b:v", "0", "-pix_fmt", "yuva420p")
+		if hasAudio {
+			args = append(args, "-c:a", "libopus", "-b:a", "160k", "-shortest")
+		}
+		args = append(args, opts.OutputPath)
 	case "prores":
-		args = append(args, "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuva444p10le", opts.OutputPath)
+		args = append(args, "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuva444p10le")
+		if hasAudio {
+			args = append(args, "-c:a", "pcm_s16le", "-shortest")
+		}
+		args = append(args, opts.OutputPath)
 	case "gif":
 		args = append(args, "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", opts.OutputPath)
 	case "png_seq":
@@ -156,7 +181,11 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		} else {
 			args = append(args, "-crf", strconv.Itoa(opts.CRF))
 		}
-		args = append(args, "-pix_fmt", "yuv420p", "-movflags", "+faststart", opts.OutputPath)
+		args = append(args, "-pix_fmt", "yuv420p")
+		if hasAudio {
+			args = append(args, "-c:a", "aac", "-b:a", "192k", "-shortest")
+		}
+		args = append(args, "-movflags", "+faststart", opts.OutputPath)
 	}
 
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)

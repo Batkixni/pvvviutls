@@ -139,11 +139,11 @@ func buildAERows(st *StudioState) []aeRowEntry {
 				}
 			}
 			if primaryClip.Is3D {
-				for _, k := range []string{"pos_x", "pos_y", "pos_z", "scale", "rot_x", "rot_y", "rotation", "opacity"} {
+				for _, k := range []string{"volume", "pos_x", "pos_y", "pos_z", "scale", "rot_x", "rot_y", "rotation", "opacity"} {
 					emitKey(k)
 				}
 			} else {
-				for _, k := range []string{"pos_x", "pos_y", "scale", "rotation", "opacity"} {
+				for _, k := range []string{"volume", "pos_x", "pos_y", "scale", "rotation", "opacity"} {
 					emitKey(k)
 				}
 			}
@@ -675,6 +675,13 @@ func renderAETransportBar(st *StudioState) {
 
 			components.FluentIconButton(theme.IconStepBack, "Previous frame", nil, func() { st.StepFrame(-1) })
 			components.FluentIconButton(theme.IconStepForward, "Next frame", nil, func() { st.StepFrame(1) })
+
+			components.FluentIconButton(func() *ui.SVG {
+				if st.AudioMutedSig.Get() {
+					return theme.IconVolumeMute
+				}
+				return theme.IconVolumeOn
+			}, "Mute / Unmute Master Audio", func() bool { return !st.AudioMutedSig.Get() }, st.ToggleAudioMute)
 
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(theme.ColorBorder))
 
@@ -2920,6 +2927,37 @@ func renderAETimelineCanvas(st *StudioState) {
 					rect := ui.Rect{X: cx, Y: cy, W: cw, H: ch}
 					p.Fill(rect, fill, theme.RadiusXS)
 					p.Border(rect, border, theme.BorderHairline, theme.RadiusXS)
+
+					// Draw live audio waveform bars inside Audio & Video clips!
+					if cl.Kind == engine.ClipKindMedia && cl.AssetID != "" && cw >= 16 {
+						if asset := st.Project.MediaByID(cl.AssetID); asset != nil && (asset.Kind == engine.MediaAudio || asset.Kind == engine.MediaVideo) {
+							if tr := engine.PeekAudioTrack(asset.Path); tr != nil && len(tr.Peaks) > 0 {
+								fps := st.Project.FPS
+								if fps <= 0 {
+									fps = 60
+								}
+								waveCol := s.RGBA(52, 211, 153, 0.55)
+								if asset.Kind == engine.MediaVideo {
+									waveCol = s.RGBA(96, 205, 255, 0.36)
+								}
+								barStep := float32(3)
+								xStart := max(cx+4, r.X)
+								xEnd := min(cx+cw-4, r.X+r.W)
+								baseY := cy + ch - 2
+								maxH := max(4, ch-12)
+								for wx := xStart; wx < xEnd; wx += barStep {
+									relFrame := float64(wx-cx) / float64(max(0.01, zoom))
+									sec := relFrame / fps
+									bin := int(sec * float64(engine.AudioPeaksPerSec))
+									if bin < 0 || bin >= len(tr.Peaks) {
+										continue
+									}
+									bh := max(1.5, tr.Peaks[bin]*maxH)
+									p.Fill(ui.Rect{X: wx, Y: baseY - bh, W: 2, H: bh}, waveCol, 0.5)
+								}
+							}
+						}
+					}
 
 					// Visible trim edge grips (left & right duration handles)
 					if cw >= 18 {

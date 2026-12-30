@@ -158,9 +158,14 @@ func clipScreenBox(proj *engine.Project, cl *engine.Clip, frame int, dst ui.Rect
 	return cx, cy, ax, ay, halfW, halfH, float32(rot)
 }
 
-func isManipulableClip(cl *engine.Clip) bool {
+func isManipulableClip(proj *engine.Project, cl *engine.Clip) bool {
 	if cl == nil || !cl.Enabled {
 		return false
+	}
+	if cl.Kind == engine.ClipKindMedia && proj != nil && cl.AssetID != "" {
+		if a := proj.MediaByID(cl.AssetID); a != nil && a.Kind == engine.MediaAudio {
+			return false
+		}
 	}
 	switch cl.Kind {
 	case engine.ClipKindText, engine.ClipKindShape, engine.ClipKindMedia, engine.ClipKindScript, engine.ClipKindSolid, engine.ClipKindComp:
@@ -527,7 +532,7 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 					}
 				}
 
-				if sel != nil && isManipulableClip(sel) && sel.ContainsFrame(frame) {
+				if sel != nil && isManipulableClip(st.Project, sel) && sel.ContainsFrame(frame) {
 					cx, cy, ax, ay, hw, hh, rotDeg := clipScreenBox(st.Project, sel, frame, dst)
 					lf := frame - sel.StartFrame
 
@@ -584,7 +589,7 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 				clips := st.Project.Scene.Clips
 				for i := len(clips) - 1; i >= 0; i-- {
 					cl := clips[i]
-					if !isManipulableClip(cl) || !cl.ContainsFrame(frame) {
+					if !isManipulableClip(st.Project, cl) || !cl.ContainsFrame(frame) {
 						continue
 					}
 					cx, cy, _, _, hw, hh, rotDeg := clipScreenBox(st.Project, cl, frame, dst)
@@ -831,7 +836,7 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 				st.Project.RLock()
 				sel := st.Project.ClipByID(selID)
 				if sel != nil && sel.ContainsFrame(frame) {
-					if isManipulableClip(sel) {
+					if isManipulableClip(st.Project, sel) {
 						cx, cy, ax, ay, hw, hh, rotDeg := clipScreenBox(st.Project, sel, frame, dst)
 						tlX, tlY := rotatedPt(cx, cy, -hw, -hh, rotDeg)
 						trX, trY := rotatedPt(cx, cy, hw, -hh, rotDeg)

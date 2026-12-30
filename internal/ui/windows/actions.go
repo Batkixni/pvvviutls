@@ -1014,6 +1014,15 @@ func (s *StudioState) ImportMediaFiles(paths []string, addToTimeline bool) int {
 		s.Project.Lock()
 		s.Project.Media = append(s.Project.Media, asset)
 		s.Project.Unlock()
+		if asset.Kind == engine.MediaAudio || asset.Kind == engine.MediaVideo {
+			engine.PreloadAudioAsync(asset.Path, func() {
+				if s.Manager != nil {
+					s.Manager.RunOnMainAsync(func() {
+						s.CacheRevSig.Update(func(v int) int { return v + 1 })
+					})
+				}
+			})
+		}
 		added++
 		if addToTimeline {
 			s.AddMediaAssetToTimeline(aid)
@@ -1034,7 +1043,7 @@ func (s *StudioState) ImportMediaDialog(addToTimeline bool) {
 			Title:    "Import Media Files",
 			Multiple: true,
 			Filters: []mygo.FileFilter{
-				{Name: "Media Files", Extensions: []string{"png", "jpg", "jpeg", "mp4", "mov", "mkv", "webm", "avi", "wav", "mp3", "flac"}},
+				{Name: "Media Files", Extensions: []string{"png", "jpg", "jpeg", "mp4", "mov", "mkv", "webm", "avi", "wav", "mp3", "flac", "ogg", "m4a", "aac"}},
 			},
 		})
 		if err == nil && len(paths) > 0 && s.Manager != nil {
@@ -1059,10 +1068,13 @@ func (s *StudioState) AddMediaAssetToTimeline(assetID string) (string, string) {
 	if cl := s.Project.ClipByID(cid); cl != nil {
 		cl.AssetID = asset.ID
 		cl.Blend = engine.BlendNormal
-		if asset.Kind == engine.MediaVideo && asset.DurationFrames > 0 {
+		if (asset.Kind == engine.MediaVideo || asset.Kind == engine.MediaAudio) && asset.DurationFrames > 0 {
 			vfps := asset.FPS
 			if vfps <= 0 {
-				vfps = 30
+				vfps = 60
+				if asset.Kind == engine.MediaVideo {
+					vfps = 30
+				}
 			}
 			cfps := s.Project.FPS
 			if cfps <= 0 {
@@ -1078,6 +1090,9 @@ func (s *StudioState) AddMediaAssetToTimeline(assetID string) (string, string) {
 					}
 				}
 			}
+		}
+		if asset.Kind == engine.MediaVideo || asset.Kind == engine.MediaAudio {
+			cl.EnsureParam("volume", "Volume", "×", 1.0, 1.0, 0.0, 2.0, 0.02)
 		}
 		if sc := cl.Param("scale"); sc != nil {
 			sc.Value = 1.0
