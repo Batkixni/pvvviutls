@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"avvvi/internal/assets"
+	"avvvi/internal/live"
 	"avvvi/internal/ui/theme"
 )
 
@@ -34,7 +35,9 @@ const (
 	WinWelcome      WindowID = "welcome"
 	WinCompSettings WindowID = "comp_settings"
 	WinSettings     WindowID = "settings"
-	WinDocked       WindowID = "docked"
+	WinDocked        WindowID = "docked"
+	WinModeBar       WindowID = "mode_bar"
+	WinProjectionMap WindowID = "projection_map"
 )
 
 // SavedWindowRect persists bounds, visibility, and AlwaysOnTop across restarts.
@@ -47,10 +50,13 @@ type SavedWindowRect struct {
 	AlwaysOnTop bool `json:"always_on_top"`
 }
 
-// LayoutSnapshot stores the geometry, workspace mode, and visibility of all studio windows.
+// LayoutSnapshot stores the geometry, workspace mode, dual-mode profile, and visibility of all studio windows.
 type LayoutSnapshot struct {
-	WorkspaceMode string                       `json:"workspace_mode,omitempty"`
-	Windows       map[WindowID]SavedWindowRect `json:"windows"`
+	WorkspaceMode    string                       `json:"workspace_mode,omitempty"`
+	WorkspaceProfile string                       `json:"workspace_profile,omitempty"`
+	Windows          map[WindowID]SavedWindowRect `json:"windows"`
+	StudioWindows    map[WindowID]SavedWindowRect `json:"studio_windows,omitempty"`
+	LiveWindows      map[WindowID]SavedWindowRect `json:"live_windows,omitempty"`
 }
 
 // WindowManager coordinates creation, layout persistence, visibility toggling,
@@ -64,6 +70,7 @@ type WindowManager struct {
 	nextPreviewIdx int
 	extraNotes     map[WindowID]*mygo.Window
 	nextNotesIdx   int
+	projectionWin  *mygo.Window
 	editorEntered  bool
 	layoutPath     string
 	saved          LayoutSnapshot
@@ -98,25 +105,114 @@ func NewWindowManager(state *StudioState) *WindowManager {
 }
 
 func defaultLayout() LayoutSnapshot {
-	return LayoutSnapshot{
-		Windows: map[WindowID]SavedWindowRect{
-			WinPreview:      {X: 36, Y: 32, Width: 640, Height: 410, Visible: true, AlwaysOnTop: false},
-			WinPreview2:     {X: 690, Y: 40, Width: 520, Height: 340, Visible: false, AlwaysOnTop: false},
-			WinPatch:        {X: 692, Y: 32, Width: 820, Height: 410, Visible: true, AlwaysOnTop: false},
-			WinTimeline:     {X: 36, Y: 454, Width: 1040, Height: 400, Visible: true, AlwaysOnTop: false},
-			WinInspector:    {X: 1092, Y: 454, Width: 376, Height: 472, Visible: true, AlwaysOnTop: false},
-			WinMediaBin:     {X: 36, Y: 40, Width: 320, Height: 440, Visible: true, AlwaysOnTop: false},
-			WinEffects:      {X: 1470, Y: 32, Width: 300, Height: 460, Visible: true, AlwaysOnTop: false},
-			WinFlux:         {X: 1092, Y: 32, Width: 310, Height: 430, Visible: false, AlwaysOnTop: false},
-			WinCharacter:    {X: 1092, Y: 60, Width: 310, Height: 460, Visible: false, AlwaysOnTop: false},
-			WinPreviewCtrl:  {X: 700, Y: 454, Width: 300, Height: 380, Visible: false, AlwaysOnTop: false},
-			WinExport:       {X: 460, Y: 140, Width: 540, Height: 540, Visible: false, AlwaysOnTop: false},
-			WinWelcome:      {X: 380, Y: 80, Width: 620, Height: 640, Visible: true, AlwaysOnTop: false},
-			WinCompSettings: {X: 480, Y: 160, Width: 480, Height: 500, Visible: false, AlwaysOnTop: false},
-			WinSettings:     {X: 460, Y: 160, Width: 560, Height: 560, Visible: false, AlwaysOnTop: false},
-			WinDocked:       {X: 60, Y: 40, Width: 1380, Height: 840, Visible: false, AlwaysOnTop: false},
-		},
+	base := map[WindowID]SavedWindowRect{
+		WinPreview:      {X: 36, Y: 32, Width: 640, Height: 410, Visible: true, AlwaysOnTop: false},
+		WinPreview2:     {X: 690, Y: 40, Width: 520, Height: 340, Visible: false, AlwaysOnTop: false},
+		WinPatch:        {X: 692, Y: 32, Width: 820, Height: 410, Visible: false, AlwaysOnTop: false},
+		WinTimeline:     {X: 36, Y: 454, Width: 1040, Height: 400, Visible: true, AlwaysOnTop: false},
+		WinInspector:    {X: 1092, Y: 454, Width: 376, Height: 472, Visible: true, AlwaysOnTop: false},
+		WinMediaBin:     {X: 36, Y: 40, Width: 320, Height: 440, Visible: true, AlwaysOnTop: false},
+		WinEffects:      {X: 1470, Y: 32, Width: 300, Height: 460, Visible: true, AlwaysOnTop: false},
+		WinFlux:         {X: 1092, Y: 32, Width: 310, Height: 430, Visible: false, AlwaysOnTop: false},
+		WinCharacter:    {X: 1092, Y: 60, Width: 310, Height: 460, Visible: false, AlwaysOnTop: false},
+		WinPreviewCtrl:  {X: 700, Y: 454, Width: 300, Height: 380, Visible: false, AlwaysOnTop: false},
+		WinExport:       {X: 460, Y: 140, Width: 540, Height: 540, Visible: false, AlwaysOnTop: false},
+		WinWelcome:      {X: 380, Y: 80, Width: 620, Height: 640, Visible: true, AlwaysOnTop: false},
+		WinCompSettings: {X: 480, Y: 160, Width: 480, Height: 500, Visible: false, AlwaysOnTop: false},
+		WinSettings:     {X: 460, Y: 160, Width: 560, Height: 560, Visible: false, AlwaysOnTop: false},
+		WinDocked:        {X: 60, Y: 40, Width: 1380, Height: 840, Visible: false, AlwaysOnTop: false},
+		WinModeBar:       {X: 460, Y: 8, Width: 680, Height: 44, Visible: true, AlwaysOnTop: true},
+		WinProjectionMap: {X: 160, Y: 72, Width: 1120, Height: 680, Visible: false, AlwaysOnTop: false},
 	}
+	live := map[WindowID]SavedWindowRect{
+		WinModeBar:   {X: 520, Y: 8, Width: 560, Height: 44, Visible: true, AlwaysOnTop: true},
+		WinPreview:   {X: 36, Y: 62, Width: 680, Height: 440, Visible: true, AlwaysOnTop: false},
+		WinPatch:     {X: 730, Y: 62, Width: 820, Height: 540, Visible: true, AlwaysOnTop: false},
+		WinInspector: {X: 36, Y: 516, Width: 420, Height: 400, Visible: true, AlwaysOnTop: false},
+		WinTimeline:  {X: 472, Y: 616, Width: 1078, Height: 300, Visible: false, AlwaysOnTop: false},
+		WinMediaBin:  {X: 36, Y: 516, Width: 320, Height: 400, Visible: false, AlwaysOnTop: false},
+		WinEffects:   {X: 1470, Y: 62, Width: 300, Height: 460, Visible: false, AlwaysOnTop: false},
+	}
+	studio := make(map[WindowID]SavedWindowRect, len(base))
+	for k, v := range base {
+		studio[k] = v
+	}
+	return LayoutSnapshot{
+		WorkspaceProfile: ProfileStudio,
+		Windows:          base,
+		StudioWindows:    studio,
+		LiveWindows:      live,
+	}
+}
+
+// SaveProfileSnapshot snapshots the current window bounds & visibility under profile ("studio"|"live").
+func (wm *WindowManager) SaveProfileSnapshot(profile string) {
+	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	if wm.saved.StudioWindows == nil {
+		wm.saved.StudioWindows = make(map[WindowID]SavedWindowRect, 16)
+	}
+	if wm.saved.LiveWindows == nil {
+		wm.saved.LiveWindows = make(map[WindowID]SavedWindowRect, 16)
+	}
+	target := wm.saved.StudioWindows
+	if profile == ProfileLive {
+		target = wm.saved.LiveWindows
+	}
+	for id, prev := range wm.saved.Windows {
+		rec := prev
+		rec.Visible = wm.visible[id]
+		if w := wm.wins[id]; w != nil && !w.IsDestroyed() {
+			b := w.Bounds()
+			if b.Width >= 240 && b.Height >= 180 {
+				rec.X = b.X
+				rec.Y = b.Y
+				rec.Width = b.Width
+				rec.Height = b.Height
+			}
+			rec.AlwaysOnTop = w.IsAlwaysOnTop()
+		}
+		target[id] = rec
+	}
+}
+
+// ApplyProfileSnapshot restores independent window bounds & visibility for profile ("studio"|"live")
+// without destroying or resetting any underlying project assets.
+func (wm *WindowManager) ApplyProfileSnapshot(profile string) {
+	if wm.state.WorkspaceModeSig.Peek() == "docked" {
+		return
+	}
+	wm.mu.RLock()
+	var src map[WindowID]SavedWindowRect
+	if profile == ProfileLive {
+		src = wm.saved.LiveWindows
+	} else {
+		src = wm.saved.StudioWindows
+	}
+	snapshot := make(map[WindowID]SavedWindowRect, len(src))
+	for k, v := range src {
+		snapshot[k] = v
+	}
+	wm.mu.RUnlock()
+
+	managed := []WindowID{WinPreview, WinPatch, WinTimeline, WinInspector, WinMediaBin, WinEffects, WinFlux, WinCharacter}
+	for _, id := range managed {
+		rec, ok := snapshot[id]
+		if !ok {
+			continue
+		}
+		if w := wm.Window(id); w != nil && !w.IsDestroyed() && rec.Width >= 240 && rec.Height >= 180 {
+			w.SetPosition(rec.X, rec.Y)
+			w.SetSize(rec.Width, rec.Height)
+		}
+		vis := rec.Visible
+		// Studio mode MUST ALWAYS keep Timeline visible (never accidentally hide Timeline!).
+		if profile == ProfileStudio && id == WinTimeline {
+			vis = true
+		}
+		wm.SetVisible(id, vis)
+	}
+	wm.SetVisible(WinModeBar, true)
 }
 
 func (wm *WindowManager) loadLayout() {
@@ -131,24 +227,49 @@ func (wm *WindowManager) loadLayout() {
 		} else if d, ok := snap.Windows[WinDocked]; ok && d.Visible {
 			wm.saved.WorkspaceMode = "docked"
 		}
+		if snap.WorkspaceProfile == ProfileLive || snap.WorkspaceProfile == ProfileStudio {
+			wm.saved.WorkspaceProfile = snap.WorkspaceProfile
+		}
 		for k, v := range snap.Windows {
 			if v.Width >= 240 && v.Height >= 180 {
 				wm.saved.Windows[k] = v
 			}
 		}
+		for k, v := range snap.StudioWindows {
+			if v.Width >= 240 && v.Height >= 180 {
+				wm.saved.StudioWindows[k] = v
+			}
+		}
+		for k, v := range snap.LiveWindows {
+			if v.Width >= 240 && v.Height >= 180 {
+				wm.saved.LiveWindows[k] = v
+			}
+		}
 	}
 }
 
-// SaveLayout writes all window bounds, workspace mode, and visibility flags to disk.
+// SaveLayout writes all window bounds, workspace mode, dual-mode profiles, and visibility flags to disk.
 func (wm *WindowManager) SaveLayout() {
+	if wm.state != nil && wm.state.WorkspaceProfileSig != nil {
+		wm.SaveProfileSnapshot(wm.state.WorkspaceProfileSig.Peek())
+	}
 	wm.mu.RLock()
 	if !wm.editorEntered {
 		wm.mu.RUnlock()
 		return
 	}
 	snap := LayoutSnapshot{
-		WorkspaceMode: wm.state.WorkspaceModeSig.Peek(),
-		Windows:       make(map[WindowID]SavedWindowRect, 16),
+		WorkspaceMode:    wm.state.WorkspaceModeSig.Peek(),
+		WorkspaceProfile: wm.state.WorkspaceProfileSig.Peek(),
+		Windows:          make(map[WindowID]SavedWindowRect, 16),
+		StudioWindows:    make(map[WindowID]SavedWindowRect, len(wm.saved.StudioWindows)),
+		LiveWindows:      make(map[WindowID]SavedWindowRect, len(wm.saved.LiveWindows)),
+	}
+	for k, v := range wm.saved.StudioWindows {
+		snap.StudioWindows[k] = v
+	}
+	for k, v := range wm.saved.LiveWindows {
+		snap.LiveWindows[k] = v
 	}
 	for id, prev := range wm.saved.Windows {
 		rec := prev
@@ -257,6 +378,14 @@ func (wm *WindowManager) OpenAll() {
 		bindAdaptiveTheme(wm.state)
 		renderTimelineWindow(wm.state, func() *mygo.Window { return wm.Window(WinTimeline) })
 	})
+	wm.createWindow(WinModeBar, "PVVVIUTLS — Mode", 420, 42, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderModeBarWindow(wm.state, func() *mygo.Window { return wm.Window(WinModeBar) })
+	})
+	wm.createWindow(WinProjectionMap, "PVVVIUTLS — Projection Mapping", 820, 520, true, func() {
+		bindAdaptiveTheme(wm.state)
+		renderProjectionMappingWindow(wm.state, func() *mygo.Window { return wm.Window(WinProjectionMap) })
+	})
 	wm.createWindow(WinWelcome, "PVVVIUTLS — Start", 520, 480, !showOnlyWelcome, func() {
 		bindAdaptiveTheme(wm.state)
 		renderWelcomeWindow(wm.state, func() *mygo.Window { return wm.Window(WinWelcome) })
@@ -283,6 +412,7 @@ func (wm *WindowManager) EnterEditor() {
 	if wm.state.WorkspaceModeSig.Peek() == "docked" {
 		wm.SetVisible(WinDocked, true)
 	} else {
+		wm.SetVisible(WinModeBar, true)
 		wm.SetVisible(WinTimeline, true)
 		showOrDefault := func(id WindowID, fallback bool) {
 			if rec, ok := wm.saved.Windows[id]; ok {
@@ -292,17 +422,19 @@ func (wm *WindowManager) EnterEditor() {
 			}
 		}
 		showOrDefault(WinPreview, true)
-		showOrDefault(WinPatch, true)
+		showOrDefault(WinPatch, false)
 		showOrDefault(WinInspector, true)
 		showOrDefault(WinMediaBin, true)
 		showOrDefault(WinEffects, true)
 		if !wm.IsVisible(WinPreview) && !wm.IsVisible(WinPatch) && !wm.IsVisible(WinInspector) {
 			wm.SetVisible(WinPreview, true)
-			wm.SetVisible(WinPatch, true)
 			wm.SetVisible(WinInspector, true)
 		}
 	}
 	wm.state.StartBackgroundCacher()
+	if len(wm.state.ecEffects) == 0 {
+		wm.state.ScanEffectCraftAsync()
+	}
 }
 
 // OpenNewPreviewWindow spawns a brand-new independent Preview window (unlimited count!).
@@ -651,6 +783,13 @@ func (wm *WindowManager) SetVisible(id WindowID, show bool) {
 		wm.state.CompSettingsVisSig.Set(show)
 	case WinSettings:
 		wm.state.SettingsVisSig.Set(show)
+	case WinProjectionMap:
+		if wm.state.ProjMapVisSig != nil {
+			wm.state.ProjMapVisSig.Set(show)
+		}
+		if show {
+			wm.state.ForceRefreshProjectionOutput()
+		}
 	}
 
 	if w != nil && !w.IsDestroyed() {
@@ -676,6 +815,7 @@ func (wm *WindowManager) ApplyBackdrop(v mygo.Vibrancy) {
 		wm.wins[WinMediaBin], wm.wins[WinEffects], wm.wins[WinFlux],
 		wm.wins[WinCharacter], wm.wins[WinPreviewCtrl], wm.wins[WinWelcome],
 		wm.wins[WinCompSettings], wm.wins[WinExport], wm.wins[WinSettings], wm.wins[WinDocked],
+		wm.wins[WinModeBar], wm.wins[WinProjectionMap],
 	}
 	wm.mu.RUnlock()
 	for _, w := range targets {
@@ -748,6 +888,80 @@ func (wm *WindowManager) runClockLoop() {
 	}
 }
 
+// IsProjectionOpen reports whether the borderless fullscreen projection output window is active.
+func (wm *WindowManager) IsProjectionOpen() bool {
+	wm.mu.RLock()
+	pw := wm.projectionWin
+	wm.mu.RUnlock()
+	return pw != nil && !pw.IsDestroyed()
+}
+
+// CloseProjectionWindow closes any active fullscreen projection output window.
+func (wm *WindowManager) CloseProjectionWindow() {
+	wm.mu.Lock()
+	pw := wm.projectionWin
+	wm.projectionWin = nil
+	wm.mu.Unlock()
+	if pw != nil && !pw.IsDestroyed() {
+		pw.Close()
+	}
+}
+
+// OpenProjectionWindow opens a borderless fullscreen projection output window locked to the
+// chosen physical display monitor (Phase 5.5, Per-Monitor DPI Aware, with live mapped slices & direct corner-pin!).
+func (wm *WindowManager) OpenProjectionWindow(monitorIdx int) error {
+	monitors := live.EnumDisplayMonitors()
+	var mon live.DisplayMonitor
+	if len(monitors) == 0 {
+		mon = live.DisplayMonitor{Index: 0, X: 0, Y: 0, Width: 1920, Height: 1080, Primary: true}
+	} else {
+		if monitorIdx < 0 || monitorIdx >= len(monitors) {
+			monitorIdx = 0
+		}
+		mon = monitors[monitorIdx]
+	}
+
+	wm.CloseProjectionWindow()
+
+	st := wm.state
+	var projWin *mygo.Window
+	view := func() {
+		renderFullscreenProjectionView(st, func() {
+			wm.CloseProjectionWindow()
+		})
+	}
+
+	projWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:           fmt.Sprintf("PVVVIUTLS Projection — Display %d", mon.Index+1),
+		X:               mon.X,
+		Y:               mon.Y,
+		Width:           mon.Width,
+		Height:          mon.Height,
+		AlwaysOnTop:     true,
+		BackgroundColor: "#000000",
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  0,
+		Content:         ui.View(view),
+	})
+	_ = projWin.SetIcon(assets.AppIconPNG)
+	projWin.OnClose(func(*mygo.CloseEvent) {
+		wm.mu.Lock()
+		if wm.projectionWin == projWin {
+			wm.projectionWin = nil
+		}
+		wm.mu.Unlock()
+	})
+	projWin.Show()
+	projWin.Focus()
+
+	wm.mu.Lock()
+	wm.projectionWin = projWin
+	wm.mu.Unlock()
+	st.ForceRefreshProjectionOutput()
+	st.StatusSig.Set(fmt.Sprintf("Projection Output → Display %d (%dx%d · G=Grid · E=Handles · Esc=Close)", mon.Index+1, mon.Width, mon.Height))
+	return nil
+}
+
 // Shutdown persists layout, stops background caching & playback, closes workers, and quits the app.
 func (wm *WindowManager) Shutdown() {
 	wm.mu.Lock()
@@ -757,12 +971,16 @@ func (wm *WindowManager) Shutdown() {
 	}
 	wm.quitting = true
 	close(wm.stopCh)
-	extras := make([]*mygo.Window, 0, len(wm.extraPreviews)+len(wm.extraNotes))
+	extras := make([]*mygo.Window, 0, len(wm.extraPreviews)+len(wm.extraNotes)+1)
 	for _, w := range wm.extraPreviews {
 		extras = append(extras, w)
 	}
 	for _, w := range wm.extraNotes {
 		extras = append(extras, w)
+	}
+	if wm.projectionWin != nil {
+		extras = append(extras, wm.projectionWin)
+		wm.projectionWin = nil
 	}
 	wm.mu.Unlock()
 
@@ -772,6 +990,22 @@ func (wm *WindowManager) Shutdown() {
 		}
 	}
 
+	if wm.state.LiveTicker != nil {
+		wm.state.LiveTicker.Stop()
+	}
+	if wm.state.LiveRuntime != nil {
+		wm.state.LiveRuntime.Close()
+	}
+	if wm.state.LiveBus != nil {
+		wm.state.LiveBus.Close()
+	}
+	if wm.state.OBSClient != nil {
+		wm.state.OBSClient.Close()
+	}
+	if wm.state.psdWatcher != nil {
+		wm.state.psdWatcher.Stop()
+	}
+	wm.state.ShutdownWebWorkers()
 	wm.state.FlushAutoSave()
 	if wm.state.Audio != nil {
 		wm.state.Audio.Close()

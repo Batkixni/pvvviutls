@@ -61,6 +61,10 @@ func renderInspectorBody(st *StudioState) {
 		s.Overflow(s.Scroll),
 	).Children(func() {
 		ui.Dynamic(func() {
+			liveNodeID := ""
+			if st.SelectedLiveNodeSig != nil {
+				liveNodeID = st.SelectedLiveNodeSig.Get()
+			}
 			nodeOnlyID := st.InspectNodeOnlySig.Get()
 			activeID := st.SelectedClipSig.Get()
 			_ = st.PinnedRevSig.Get()
@@ -68,6 +72,13 @@ func renderInspectorBody(st *StudioState) {
 			_ = st.EffectsRevSig.Get()
 			_ = st.PluginRevSig.Get()
 			_ = st.LangSig.Get()
+
+			if liveNodeID != "" && st.LiveGraph != nil {
+				if lnd := st.LiveGraph.NodeByID(liveNodeID); lnd != nil {
+					renderLiveNodeInspector(st, lnd)
+					return
+				}
+			}
 
 			if nodeOnlyID != "" {
 				st.Project.RLock()

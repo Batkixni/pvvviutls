@@ -5,9 +5,57 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dop251/goja"
 )
+
+// globalCHOPSnapshot stores the latest lock-free CHOP node channel snapshot published
+// by the Live DAG evaluator so `goja` expressions can call `chop(nodeName, channel)`
+// on the hot render path with zero mutex locking and zero I/O.
+var globalCHOPSnapshot atomic.Value // stores map[string]map[string]float64
+
+// SetGlobalCHOPSnapshot atomically publishes a new read-only CHOP channel snapshot.
+func SetGlobalCHOPSnapshot(snap map[string]map[string]float64) {
+	if snap == nil {
+		snap = map[string]map[string]float64{}
+	}
+	globalCHOPSnapshot.Store(snap)
+}
+
+// GetGlobalCHOPValue reads a live CHOP channel value with zero locking.
+func GetGlobalCHOPValue(nodeName, channel string) float64 {
+	v := globalCHOPSnapshot.Load()
+	if v == nil {
+		return 0
+	}
+	snap, ok := v.(map[string]map[string]float64)
+	if !ok {
+		return 0
+	}
+	chMap, ok := snap[nodeName]
+	if !ok {
+		for k, m := range snap {
+			if strings.EqualFold(k, nodeName) {
+				chMap = m
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return 0
+		}
+	}
+	if val, exists := chMap[channel]; exists {
+		return val
+	}
+	if channel == "" {
+		if val, exists := chMap["out"]; exists {
+			return val
+		}
+	}
+	return 0
+}
 
 // ExprLayerRef exposes another layer's evaluated properties to expressions (thisComp.layer(...)).
 type ExprLayerRef struct {
@@ -758,6 +806,9 @@ func EvalExpression(src string, ctx ExprContext) (float64, error) {
 	_ = vm.Set("thisProperty", thisProp)
 	_ = vm.Set("thisLayer", thisLayer)
 	_ = vm.Set("thisComp", thisComp)
+	_ = vm.Set("chop", func(nodeName, channel string) float64 {
+		return GetGlobalCHOPValue(nodeName, channel)
+	})
 
 	val, err := vm.RunString(src)
 	if err != nil {

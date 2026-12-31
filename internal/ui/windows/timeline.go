@@ -54,18 +54,24 @@ const (
 )
 
 var tlInteraction struct {
-	mode           timelineDragMode
-	clipID         string
-	startX         float32
-	startY         float32
-	curX           float32
-	curY           float32
-	moved          bool
-	origStart      int
-	origDur        int
-	origPanX       float32
-	clipOrigStarts map[string]int
-	kfOrigFrames   map[KeyframeRef]int
+	mode             timelineDragMode
+	clipID           string
+	startX           float32
+	startY           float32
+	curX             float32
+	curY             float32
+	moved            bool
+	origStart        int
+	origDur          int
+	origPanX         float32
+	clipOrigStarts   map[string]int
+	rippleDownstream map[string]int
+	kfOrigFrames     map[KeyframeRef]int
+}
+
+var tlHover struct {
+	clipID string
+	edge   int // -1 = left trim edge, +1 = right trim edge, 2 = clip body, 0 = none
 }
 
 type curveDragKind uint8
@@ -361,6 +367,10 @@ func renderTimelineWindow(st *StudioState, win func() *mygo.Window) {
 // buildCreateLayerMenu builds the Timeline right-click context menu for instant layer creation & Pre-Compose.
 func buildCreateLayerMenu(st *StudioState) func(m *ui.Menu) {
 	return func(m *ui.Menu) {
+		m.Item("Ripple Cut Left (In → Playhead)").Shortcut(0, ui.KeyQ).OnClick(st.RippleCutLeftAtPlayhead)
+		m.Item("Ripple Cut Right (Playhead → Out)").Shortcut(0, ui.KeyW).OnClick(st.RippleCutRightAtPlayhead)
+		m.Item("Ripple Delete Selected").Shortcut(ui.Shift, ui.KeyDelete).OnClick(st.RippleDeleteSelected)
+		m.Separator()
 		m.Item("Pre-compose Selected...").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { _, _ = st.PreComposeSelected("") })
 		m.Separator()
 		m.Item(st.TPeek("add.text")).OnClick(func() { st.CreateLayerPreset("text") })
@@ -527,6 +537,12 @@ func renderCentralControlBar(st *StudioState, win func() *mygo.Window) {
 				m.Item("Paste").Shortcut(ui.Cmd, ui.KeyV).OnClick(st.PasteClipboard)
 				m.Item(st.TPeek("menu.duplicate")).Shortcut(ui.Cmd, ui.KeyD).OnClick(st.DuplicateSelectedClip)
 				m.Item("Cut at Playhead").Shortcut(0, ui.KeyC).OnClick(st.SplitClipAtPlayhead)
+				m.Item("Ripple Cut Left").Shortcut(0, ui.KeyQ).OnClick(st.RippleCutLeftAtPlayhead)
+				m.Item("Ripple Cut Right").Shortcut(0, ui.KeyW).OnClick(st.RippleCutRightAtPlayhead)
+				m.Item("Ripple Delete").Shortcut(ui.Shift, ui.KeyDelete).OnClick(st.RippleDeleteSelected)
+				m.Item("Magnetic Snap").Shortcut(ui.Alt, ui.KeyS).Checked(st.TimelineSnapSig.Peek()).OnClick(func() {
+					st.TimelineSnapSig.Set(!st.TimelineSnapSig.Peek())
+				})
 				m.Item("Pre-compose Selected").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { _, _ = st.PreComposeSelected("") })
 				m.Separator()
 				m.Item(st.TPeek("menu.quick_add")).Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { st.ToggleQuickAddFor(WinTimeline) })
@@ -715,6 +731,101 @@ func renderAETransportBar(st *StudioState) {
 		})
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space1)).Children(func() {
+			// Magnetic Snap Toggle (Alt+S · Hold Alt while dragging to bypass)
+			ui.ButtonBase().Style(
+				s.Height(theme.ControlHeight),
+				s.PaddingX(theme.Space2),
+				s.Background(func() s.Color {
+					if st.TimelineSnapSig.Get() {
+						return theme.ColorAccentMuted
+					}
+					return theme.ColorSubtleRest
+				}),
+				s.BorderWidth(theme.BorderHairline),
+				s.BorderColor(func() s.Color {
+					if st.TimelineSnapSig.Get() {
+						return theme.ColorAccent.Alpha(0.65)
+					}
+					return s.Transparent
+				}),
+				s.Radius(theme.RadiusXS),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(theme.ColorControlHover)),
+			).Tooltip("Magnetic Snap (Auto-Align to Playhead & Clip Edges · Alt+S · Hold Alt to bypass)").OnClick(func() {
+				next := !st.TimelineSnapSig.Peek()
+				st.TimelineSnapSig.Set(next)
+				if next {
+					st.StatusSig.Set("Magnetic Snap: ON")
+				} else {
+					st.StatusSig.Set("Magnetic Snap: OFF")
+				}
+			}).Children(func() {
+				ui.Text("Snap").Style(
+					s.Font(theme.FontSans),
+					s.FontSize(theme.TextXS),
+					s.FontWeight(theme.WeightMedium),
+					s.TextColor(func() s.Color {
+						if st.TimelineSnapSig.Get() {
+							return theme.ColorAccent
+						}
+						return theme.ColorTextMuted
+					}),
+					s.NoWrap(true),
+				)
+			})
+
+			// Ripple Edit Mode Toggle + Quick Q/W Ripple Cut buttons
+			ui.ButtonBase().Style(
+				s.Height(theme.ControlHeight),
+				s.PaddingX(theme.Space2),
+				s.Background(func() s.Color {
+					if st.TimelineRippleSig.Get() {
+						return theme.ColorAccentMuted
+					}
+					return theme.ColorSubtleRest
+				}),
+				s.BorderWidth(theme.BorderHairline),
+				s.BorderColor(func() s.Color {
+					if st.TimelineRippleSig.Get() {
+						return theme.ColorAccent.Alpha(0.65)
+					}
+					return s.Transparent
+				}),
+				s.Radius(theme.RadiusXS),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(theme.ColorControlHover)),
+			).Tooltip("Ripple Edit Mode · Trimming clip edges shifts downstream clips automatically").OnClick(func() {
+				next := !st.TimelineRippleSig.Peek()
+				st.TimelineRippleSig.Set(next)
+				if next {
+					st.StatusSig.Set("Ripple Edit Mode: ON")
+				} else {
+					st.StatusSig.Set("Ripple Edit Mode: OFF")
+				}
+			}).Children(func() {
+				ui.Text("Ripple").Style(
+					s.Font(theme.FontSans),
+					s.FontSize(theme.TextXS),
+					s.FontWeight(theme.WeightMedium),
+					s.TextColor(func() s.Color {
+						if st.TimelineRippleSig.Get() {
+							return theme.ColorAccent
+						}
+						return theme.ColorTextMuted
+					}),
+					s.NoWrap(true),
+				)
+			})
+
+			components.FluentCommandButton(nil, "Q", components.ButtonSubtle, st.RippleCutLeftAtPlayhead)
+			components.FluentCommandButton(nil, "W", components.ButtonSubtle, st.RippleCutRightAtPlayhead)
+
+			ui.Box().Style(s.Width(1), s.Height(16), s.Background(theme.ColorBorder), s.MarginX(theme.Space05))
+
 			// After Effects Graph / Curve Editor Toggle right in the Timeline!
 			ui.ButtonBase().Style(
 				s.Height(theme.ControlHeight),
@@ -2229,12 +2340,14 @@ func effectiveBezier(kf engine.Keyframe) engine.CubicBezier {
 }
 
 func renderAETimelineCanvas(st *StudioState) {
+	cursorSig := ui.NewSignal(s.CursorDefault)
 	canvas := ui.Box().Style(
 		s.Width(s.Fill),
 		s.Grow(1),
 		s.MinWidth(0),
 		s.Background(s.Transparent),
 		s.Overflow(s.Clip),
+		s.Cursor(cursorSig),
 	)
 	var lastCanvasH float32 = 260
 
@@ -2277,6 +2390,17 @@ func renderAETimelineCanvas(st *StudioState) {
 			return true
 		}
 		return false
+	})
+
+	canvas.OnHover(func(hovered bool) {
+		if !hovered && tlInteraction.mode == tlDragNone {
+			cursorSig.Set(s.CursorDefault)
+			if tlHover.clipID != "" || tlHover.edge != 0 {
+				tlHover.clipID = ""
+				tlHover.edge = 0
+				canvas.Repaint()
+			}
+		}
 	})
 
 	canvas.OnPointer(func(ev ui.PointerEvent) {
@@ -2468,10 +2592,29 @@ func renderAETimelineCanvas(st *StudioState) {
 
 					if ev.X <= leftEdge+trimZone && ev.X >= leftEdge-8 {
 						tlInteraction.mode = tlDragClipTrimL
+						cursorSig.Set(s.CursorResizeEW)
+						tlInteraction.rippleDownstream = make(map[string]int)
+						st.Project.RLock()
+						for _, other := range st.Project.Scene.Clips {
+							if other.ID != hit.ID && other.LayerIndex == hit.LayerIndex && other.StartFrame >= hit.EndFrame() {
+								tlInteraction.rippleDownstream[other.ID] = other.StartFrame
+							}
+						}
+						st.Project.RUnlock()
 					} else if ev.X >= rightEdge-trimZone && ev.X <= rightEdge+8 {
 						tlInteraction.mode = tlDragClipTrimR
+						cursorSig.Set(s.CursorResizeEW)
+						tlInteraction.rippleDownstream = make(map[string]int)
+						st.Project.RLock()
+						for _, other := range st.Project.Scene.Clips {
+							if other.ID != hit.ID && other.LayerIndex == hit.LayerIndex && other.StartFrame >= hit.EndFrame() {
+								tlInteraction.rippleDownstream[other.ID] = other.StartFrame
+							}
+						}
+						st.Project.RUnlock()
 					} else {
 						tlInteraction.mode = tlDragClipMove
+						cursorSig.Set(s.CursorGrabbing)
 						tlInteraction.clipOrigStarts = make(map[string]int, len(st.SelectedClips)+1)
 						st.Project.RLock()
 						for cid := range st.SelectedClips {
@@ -2502,6 +2645,70 @@ func renderAETimelineCanvas(st *StudioState) {
 			zoom := st.TimelineZoomSig.Peek()
 			if zoom <= 0 {
 				zoom = 1
+			}
+			// Dynamic hover cursor: show horizontal resize arrow (<->) near clip Start/End edges & work-area handles!
+			if tlInteraction.mode == tlDragNone {
+				nextCursor := s.CursorDefault
+				nextHoverID := ""
+				nextHoverEdge := 0
+
+				if ev.Y <= aeRulerTotalH {
+					wsX := frameToX(st.WorkStartSig.Peek(), 0)
+					weX := frameToX(st.WorkEndSig.Peek(), 0)
+					if ev.Y >= aeRulerTotalH-10 && (math.Abs(float64(ev.X-wsX)) <= 7 || math.Abs(float64(ev.X-weX)) <= 7) {
+						nextCursor = s.CursorResizeEW
+					}
+				} else {
+					rows := buildAERows(st)
+					relY := ev.Y - aeRulerTotalH + st.TimelineScrollYSig.Peek()
+					st.Project.RLock()
+					for _, row := range rows {
+						if row.isProp || row.node != nil || relY < row.y || relY > row.y+row.h {
+							continue
+						}
+						if row.layerIdx < 0 || row.layerIdx >= len(st.Project.Scene.Layers) || st.Project.Scene.Layers[row.layerIdx].Locked {
+							break
+						}
+						for _, cl := range st.Project.Scene.Clips {
+							if cl.LayerIndex != row.layerIdx {
+								continue
+							}
+							lx := frameToX(cl.StartFrame, 0)
+							rx := frameToX(cl.EndFrame(), 0)
+							if ev.X < lx-8 || ev.X > rx+8 {
+								continue
+							}
+							cw := rx - lx
+							trimZone := clampF32(cw*0.28, 6, 14)
+							nextHoverID = cl.ID
+							if st.ToolModeSig.Peek() == "razor" {
+								nextCursor = s.CursorCrosshair
+								nextHoverEdge = 2
+							} else if ev.X <= lx+trimZone && ev.X >= lx-8 {
+								nextCursor = s.CursorResizeEW
+								nextHoverEdge = -1
+							} else if ev.X >= rx-trimZone && ev.X <= rx+8 {
+								nextCursor = s.CursorResizeEW
+								nextHoverEdge = 1
+							} else {
+								nextCursor = s.CursorGrab
+								nextHoverEdge = 2
+							}
+							break
+						}
+						break
+					}
+					st.Project.RUnlock()
+				}
+				if cursorSig.Peek() != nextCursor {
+					cursorSig.Set(nextCursor)
+				}
+				if tlHover.clipID != nextHoverID || tlHover.edge != nextHoverEdge {
+					tlHover.clipID = nextHoverID
+					tlHover.edge = nextHoverEdge
+					canvas.Repaint()
+				}
+				return
 			}
 			switch tlInteraction.mode {
 			case tlDragScrub:
@@ -2642,14 +2849,20 @@ func renderAETimelineCanvas(st *StudioState) {
 					tlInteraction.moved = true
 				}
 				snapDF := df
-				if ev.Mods&ui.Alt == 0 {
-					target := max(0, tlInteraction.origStart+df)
-					curF := st.FrameSig.Peek()
-					if absInt(target-curF) <= 4 {
-						snapDF = curF - tlInteraction.origStart
-					} else {
-						snapDF = int(math.Round(float64(target)/5.0))*5 - tlInteraction.origStart
+				guideFrame := -1
+				if ev.Mods&ui.Alt == 0 && st.TimelineSnapSig.Peek() {
+					desiredStart := max(0, tlInteraction.origStart+df)
+					exclude := make(map[string]bool, len(tlInteraction.clipOrigStarts))
+					for cid := range tlInteraction.clipOrigStarts {
+						exclude[cid] = true
 					}
+					if snappedStart, gf, ok := st.SnapClipMove(desiredStart, tlInteraction.origDur, zoom, exclude); ok {
+						snapDF = snappedStart - tlInteraction.origStart
+						guideFrame = gf
+					}
+				}
+				if st.TimelineSnapGuideSig.Peek() != guideFrame {
+					st.TimelineSnapGuideSig.Set(guideFrame)
 				}
 				st.Project.Lock()
 				for cid, origS := range tlInteraction.clipOrigStarts {
@@ -2663,36 +2876,92 @@ func renderAETimelineCanvas(st *StudioState) {
 				st.MarkInteractiveDirty()
 			case tlDragClipTrimL:
 				df := int(math.Round(float64((ev.X - tlInteraction.startX) / zoom)))
+				if df != 0 {
+					tlInteraction.moved = true
+				}
 				newStart := tlInteraction.origStart + df
-				newDur := tlInteraction.origDur - df
+				guideFrame := -1
+				if ev.Mods&ui.Alt == 0 && st.TimelineSnapSig.Peek() {
+					if snapped, ok := st.SnapFrameCandidate(newStart, zoom, map[string]bool{tlInteraction.clipID: true}); ok {
+						newStart = snapped
+						guideFrame = snapped
+					}
+				}
+				if st.TimelineSnapGuideSig.Peek() != guideFrame {
+					st.TimelineSnapGuideSig.Set(guideFrame)
+				}
+				origEnd := tlInteraction.origStart + tlInteraction.origDur
 				if newStart < 0 {
-					newDur += newStart
 					newStart = 0
 				}
+				newDur := origEnd - newStart
 				if newDur >= 4 {
 					st.Project.Lock()
 					if cl := st.Project.ClipByID(tlInteraction.clipID); cl != nil {
-						cl.StartFrame = newStart
-						cl.Duration = newDur
+						if st.TimelineRippleSig.Peek() {
+							// Ripple Left Trim: keep StartFrame anchored at origStart, change Duration,
+							// and ripple all downstream clips on the same layer!
+							cl.StartFrame = tlInteraction.origStart
+							cl.Duration = newDur
+							deltaDur := newDur - tlInteraction.origDur
+							for did, origS := range tlInteraction.rippleDownstream {
+								if other := st.Project.ClipByID(did); other != nil {
+									other.StartFrame = max(0, origS+deltaDur)
+								}
+							}
+						} else {
+							cl.StartFrame = newStart
+							cl.Duration = newDur
+						}
 					}
 					st.Project.Unlock()
 					tlInteraction.curX = ev.X
 					tlInteraction.curY = ev.Y
-					st.StatusSig.Set(fmt.Sprintf("Trimmed In: %d (%d frames)", newStart, newDur))
+					if st.TimelineRippleSig.Peek() {
+						st.StatusSig.Set(fmt.Sprintf("Ripple Trim In: %d frames", newDur))
+					} else {
+						st.StatusSig.Set(fmt.Sprintf("Trimmed In: %d (%d frames)", newStart, newDur))
+					}
 					st.MarkInteractiveDirty()
 				}
 			case tlDragClipTrimR:
 				df := int(math.Round(float64((ev.X - tlInteraction.startX) / zoom)))
-				newDur := tlInteraction.origDur + df
+				if df != 0 {
+					tlInteraction.moved = true
+				}
+				desiredEnd := tlInteraction.origStart + tlInteraction.origDur + df
+				guideFrame := -1
+				if ev.Mods&ui.Alt == 0 && st.TimelineSnapSig.Peek() {
+					if snapped, ok := st.SnapFrameCandidate(desiredEnd, zoom, map[string]bool{tlInteraction.clipID: true}); ok {
+						desiredEnd = snapped
+						guideFrame = snapped
+					}
+				}
+				if st.TimelineSnapGuideSig.Peek() != guideFrame {
+					st.TimelineSnapGuideSig.Set(guideFrame)
+				}
+				newDur := desiredEnd - tlInteraction.origStart
 				if newDur >= 4 {
+					deltaDur := newDur - tlInteraction.origDur
 					st.Project.Lock()
 					if cl := st.Project.ClipByID(tlInteraction.clipID); cl != nil {
 						cl.Duration = newDur
+						if st.TimelineRippleSig.Peek() {
+							for did, origS := range tlInteraction.rippleDownstream {
+								if other := st.Project.ClipByID(did); other != nil {
+									other.StartFrame = max(0, origS+deltaDur)
+								}
+							}
+						}
 					}
 					st.Project.Unlock()
 					tlInteraction.curX = ev.X
 					tlInteraction.curY = ev.Y
-					st.StatusSig.Set(fmt.Sprintf("Duration: %d frames", newDur))
+					if st.TimelineRippleSig.Peek() {
+						st.StatusSig.Set(fmt.Sprintf("Ripple Duration: %d frames (%+d)", newDur, deltaDur))
+					} else {
+						st.StatusSig.Set(fmt.Sprintf("Duration: %d frames", newDur))
+					}
 					st.MarkInteractiveDirty()
 				}
 			}
@@ -2730,6 +2999,9 @@ func renderAETimelineCanvas(st *StudioState) {
 				st.MarkDirty()
 			}
 			tlInteraction.mode = tlDragNone
+			tlInteraction.rippleDownstream = nil
+			st.TimelineSnapGuideSig.Set(-1)
+			cursorSig.Set(s.CursorDefault)
 			st.SelectionRevSig.Update(func(v int) int { return v + 1 })
 		}
 	})
@@ -2962,14 +3234,28 @@ func renderAETimelineCanvas(st *StudioState) {
 						}
 					}
 
-					// Visible trim edge grips (left & right duration handles)
-					if cw >= 18 {
-						gripCol := s.RGBA(255, 255, 255, 0.28)
+					// Visible trim edge grips (bright cyan #60CDFF highlight when hovered or actively trimming!)
+					hoverL := (tlHover.clipID == cl.ID && tlHover.edge == -1) || (tlInteraction.mode == tlDragClipTrimL && tlInteraction.clipID == cl.ID)
+					hoverR := (tlHover.clipID == cl.ID && tlHover.edge == 1) || (tlInteraction.mode == tlDragClipTrimR && tlInteraction.clipID == cl.ID)
+					if cw >= 10 {
+						leftCol := s.RGBA(255, 255, 255, 0.28)
+						rightCol := s.RGBA(255, 255, 255, 0.28)
 						if isSelClip {
-							gripCol = theme.ColorAccent
+							leftCol = theme.ColorAccent.Alpha(0.75)
+							rightCol = theme.ColorAccent.Alpha(0.75)
 						}
-						p.Fill(ui.Rect{X: cx + 2, Y: cy + 5, W: 2, H: ch - 10}, gripCol, 1)
-						p.Fill(ui.Rect{X: cx + cw - 4, Y: cy + 5, W: 2, H: ch - 10}, gripCol, 1)
+						if hoverL {
+							p.Fill(ui.Rect{X: cx, Y: cy, W: 5, H: ch}, theme.ColorAccent.Alpha(0.28), 1)
+							p.Fill(ui.Rect{X: cx, Y: cy + 2, W: 3, H: ch - 4}, theme.ColorAccent, 1)
+						} else if cw >= 18 {
+							p.Fill(ui.Rect{X: cx + 2, Y: cy + 5, W: 2, H: ch - 10}, leftCol, 1)
+						}
+						if hoverR {
+							p.Fill(ui.Rect{X: cx + cw - 5, Y: cy, W: 5, H: ch}, theme.ColorAccent.Alpha(0.28), 1)
+							p.Fill(ui.Rect{X: cx + cw - 3, Y: cy + 2, W: 3, H: ch - 4}, theme.ColorAccent, 1)
+						} else if cw >= 18 {
+							p.Fill(ui.Rect{X: cx + cw - 4, Y: cy + 5, W: 2, H: ch - 10}, rightCol, 1)
+						}
 					}
 
 					// Midpoints vertical dividers inside the clip
@@ -3023,6 +3309,21 @@ func renderAETimelineCanvas(st *StudioState) {
 			}
 		})
 
+		// Active Magnetic Snap vertical guide line (#60CDFF cyan across full Timeline height)
+		if snapF := st.TimelineSnapGuideSig.Peek(); snapF >= 0 {
+			sx := frameToX(snapF, r.X)
+			if sx >= r.X && sx <= r.X+r.W {
+				p.Line(sx, r.Y+aeRulerTotalH, sx, r.Y+r.H, 1.5, theme.ColorAccent)
+				var mag ui.Path
+				mag.MoveTo(sx, r.Y+aeRulerTotalH-5)
+				mag.LineTo(sx+4, r.Y+aeRulerTotalH)
+				mag.LineTo(sx, r.Y+aeRulerTotalH+5)
+				mag.LineTo(sx-4, r.Y+aeRulerTotalH)
+				mag.Close()
+				p.FillPath(&mag, theme.ColorAccent)
+			}
+		}
+
 		px := frameToX(curFrame, r.X)
 		if px >= r.X && px <= r.X+r.W {
 			var head ui.Path
@@ -3046,6 +3347,9 @@ func renderAETimelineCanvas(st *StudioState) {
 		_ = st.TimelineScrollYSig.Get()
 		_ = st.TimelineFilterSig.Get()
 		_ = st.TimelineFilterModeSig.Get()
+		_ = st.TimelineSnapSig.Get()
+		_ = st.TimelineRippleSig.Get()
+		_ = st.TimelineSnapGuideSig.Get()
 		_ = st.WorkStartSig.Get()
 		_ = st.WorkEndSig.Get()
 		_ = st.CacheRevSig.Get()

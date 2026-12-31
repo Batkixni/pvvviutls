@@ -608,7 +608,7 @@ func renderExportWindow(st *StudioState, win func() *mygo.Window) {
 
 				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					ui.Text("Format & Codec").Style(s.FontSize(theme.TextSM), s.TextColor(theme.ColorTextSecondary))
-					ui.Select(codecSig, []string{"MP4 H.264", "WebM VP9 Alpha", "MOV ProRes 4444", "Animated GIF", "PNG Sequence"}).
+					ui.Select(codecSig, []string{"MP4 H.264 GPU", "MP4 H.264", "WebM VP9 Alpha", "MOV ProRes 4444", "Animated GIF", "PNG Sequence"}).
 						Label("Codec").Style(s.Width(190))
 				})
 
@@ -679,6 +679,8 @@ func renderExportWindow(st *StudioState, win func() *mygo.Window) {
 								}
 								codec := "h264"
 								switch codecSig.Peek() {
+								case "MP4 H.264 GPU":
+									codec = "h264_hw"
 								case "WebM VP9 Alpha":
 									codec = "vp9"
 								case "MOV ProRes 4444":

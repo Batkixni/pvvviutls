@@ -49,9 +49,16 @@ type fxCatalogEntry struct {
 func renderEffectsBody(st *StudioState) {
 	querySig := ui.NewSignal("")
 	expandedCats := map[string]bool{
-		"Layer Effects": true,
-		"AEX Plugins":   true,
-		"OpenFX":        true,
+		"Layer Effects":         true,
+		"CC · Blur & Sharpen":   true,
+		"CC · Color Correction": true,
+		"CC · Distort":          true,
+		"CC · Stylize":          true,
+		"AEX Plugins":           true,
+		"OpenFX":                true,
+	}
+	if len(st.ecEffects) == 0 {
+		st.ScanEffectCraftAsync()
 	}
 	catRev := ui.NewSignal(0)
 
@@ -79,9 +86,10 @@ func renderEffectsBody(st *StudioState) {
 					s.BorderWidth(0), s.Padding(0),
 				)
 			})
-			components.FluentIconButton(theme.IconRefresh, "Rescan local & system OpenFX plugins", nil, func() {
+			components.FluentIconButton(theme.IconRefresh, "Rescan local, system, and CC effects", nil, func() {
 				st.RescanPlugins()
 				st.ScanGlobalOFXAsync()
+				st.ScanEffectCraftAsync()
 			})
 		})
 
@@ -104,8 +112,11 @@ func renderEffectsBody(st *StudioState) {
 					}
 					badge := string(e.Kind)
 					helper := "aex-helper"
-					if e.Kind == plugins.ExtOFX {
+					switch e.Kind {
+					case plugins.ExtOFX:
 						helper = "ofx-helper"
+					case plugins.ExtEC:
+						helper = "ec-helper"
 					}
 					all = append(all, fxCatalogEntry{
 						Category: cat,

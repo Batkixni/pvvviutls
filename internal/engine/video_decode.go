@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"avvvi/internal/procjob"
 )
 
 // VideoMeta holds probed stream dimensions, frame rate, and duration from ffprobe.
@@ -69,7 +71,11 @@ func ProbeVideoMeta(path string) (VideoMeta, error) {
 	hideEngineCmd(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return meta, err
+	}
+	_ = procjob.AssignProcess(cmd)
+	if err := cmd.Wait(); err != nil {
 		return meta, err
 	}
 	var parsed ffprobeOut
@@ -134,10 +140,67 @@ type videoDecodePool struct {
 }
 
 var globalVideoCache = &videoDecodePool{
-	entries:  make(map[videoCacheKey]*videoFrameEntry, 128),
+	entries:  make(map[videoCacheKey]*videoFrameEntry, 64),
 	failed:   make(map[string]bool),
 	inflight: make(map[string]*sync.Mutex),
-	maxBytes: 0, // Unlimited by default (scales with RAM Cache setting)
+	maxBytes: 256 * 1024 * 1024, // Bounded 256 MB LRU by default to prevent runaway RAM usage
+}
+
+var (
+	hwAccelOnce sync.Once
+	hwAccelName string // "d3d11va" | "dxva2" | "cuda" | ""
+	hwAccelFail sync.Map
+)
+
+// DetectVideoHWAccel probes ffmpeg once for the best Windows GPU hardware video decoder.
+func DetectVideoHWAccel() string {
+	hwAccelOnce.Do(func() {
+		ffmpegPath, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+		cmd := exec.Command(ffmpegPath, "-hide_banner", "-hwaccels")
+		hideEngineCmd(cmd)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if cmd.Start() == nil {
+			_ = procjob.AssignProcess(cmd)
+			_ = cmd.Wait()
+		}
+		txt := strings.ToLower(out.String())
+		for _, cand := range []string{"d3d11va", "dxva2", "cuda", "qsv"} {
+			if strings.Contains(txt, cand) {
+				hwAccelName = cand
+				return
+			}
+		}
+	})
+	return hwAccelName
+}
+
+// VideoCacheStatsMB returns (cachedFrames, usedMB, limitMB) for the decoded video LRU cache.
+func VideoCacheStatsMB() (int, float64, float64) {
+	globalVideoCache.mu.Lock()
+	defer globalVideoCache.mu.Unlock()
+	return len(globalVideoCache.entries),
+		float64(globalVideoCache.curBytes) / (1024 * 1024),
+		float64(globalVideoCache.maxBytes) / (1024 * 1024)
+}
+
+// TrimVideoCache shrinks the decoded video frame cache down to targetMB immediately.
+func TrimVideoCache(targetMB int) {
+	globalVideoCache.mu.Lock()
+	prev := globalVideoCache.maxBytes
+	if targetMB <= 0 {
+		globalVideoCache.entries = make(map[videoCacheKey]*videoFrameEntry, 64)
+		globalVideoCache.curBytes = 0
+		globalVideoCache.mu.Unlock()
+		return
+	}
+	globalVideoCache.maxBytes = int64(targetMB) * 1024 * 1024
+	globalVideoCache.evictLocked()
+	globalVideoCache.maxBytes = prev
+	globalVideoCache.mu.Unlock()
 }
 
 // SetVideoCacheLimitMB configures the decoded video frame cache ceiling (mb <= 0 means Unlimited).
@@ -284,8 +347,9 @@ func VideoFrameAt(asset *MediaAsset, compLocalFrame int, compFPS float64) (int, 
 		dh = maxInt(2, dh&^1)
 	}
 
-	// Align chunk start so sequential playback decodes 20 frames in one fast pipe call!
-	const chunkSize = 20
+	// Align chunk start so sequential playback decodes 12 frames in one fast pipe call
+	// (using GPU hardware decoding when available, with transparent CPU fallback).
+	const chunkSize = 12
 	chunkStart := (srcFrame / chunkSize) * chunkSize
 	seekSec := float64(chunkStart) / vfps
 	decodeCount := chunkSize
@@ -293,38 +357,59 @@ func VideoFrameAt(asset *MediaAsset, compLocalFrame int, compFPS float64) (int, 
 		decodeCount = maxInt(1, asset.DurationFrames-chunkStart)
 	}
 
-	cmd := exec.Command(ffmpegPath,
-		"-v", "error",
-		"-ss", fmt.Sprintf("%.4f", seekSec),
-		"-i", asset.Path,
-		"-frames:v", strconv.Itoa(decodeCount),
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", dw, dh),
-		"-f", "rawvideo",
-		"-pix_fmt", "rgba",
-		"pipe:1",
-	)
-	hideEngineCmd(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return 0, 0, nil
-	}
-	if err := cmd.Start(); err != nil {
-		return 0, 0, nil
+	decodeChunk := func(useHW bool) (int, []byte) {
+		args := []string{"-v", "error"}
+		if useHW {
+			if accel := DetectVideoHWAccel(); accel != "" {
+				args = append(args, "-hwaccel", accel)
+			}
+		}
+		args = append(args,
+			"-ss", fmt.Sprintf("%.4f", seekSec),
+			"-i", asset.Path,
+			"-frames:v", strconv.Itoa(decodeCount),
+			"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", dw, dh),
+			"-f", "rawvideo",
+			"-pix_fmt", "rgba",
+			"pipe:1",
+		)
+		cmd := exec.Command(ffmpegPath, args...)
+		hideEngineCmd(cmd)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return 0, nil
+		}
+		if err := cmd.Start(); err != nil {
+			return 0, nil
+		}
+		_ = procjob.AssignProcess(cmd)
+
+		frameBytes := dw * dh * 4
+		var lastPx []byte
+		decoded := 0
+		for i := 0; i < decodeCount; i++ {
+			buf := make([]byte, frameBytes)
+			if _, err := io.ReadFull(stdout, buf); err != nil {
+				break
+			}
+			globalVideoCache.put(asset.Path, chunkStart+i, dw, dh, buf)
+			lastPx = buf
+			decoded++
+		}
+		_ = cmd.Wait()
+		return decoded, lastPx
 	}
 
-	frameBytes := dw * dh * 4
-	var lastPx []byte
-	decoded := 0
-	for i := 0; i < decodeCount; i++ {
-		buf := make([]byte, frameBytes)
-		if _, err := io.ReadFull(stdout, buf); err != nil {
-			break
-		}
-		globalVideoCache.put(asset.Path, chunkStart+i, dw, dh, buf)
-		lastPx = buf
-		decoded++
+	useHW := DetectVideoHWAccel() != ""
+	if _, failedBefore := hwAccelFail.Load(asset.Path); failedBefore {
+		useHW = false
 	}
-	_ = cmd.Wait()
+	decoded, lastPx := decodeChunk(useHW)
+	if decoded == 0 && useHW {
+		// Transparently fall back to CPU decoding if this codec/container rejects GPU hwaccel.
+		hwAccelFail.Store(asset.Path, true)
+		decoded, lastPx = decodeChunk(false)
+	}
 
 	if decoded == 0 {
 		// Retry frame 0 if seek overshot near EOF

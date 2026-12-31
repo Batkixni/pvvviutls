@@ -1,0 +1,192 @@
+{
+  "format": "pvvviutls-project",
+  "version": 2,
+  "project": {
+    "Name": "PVVVIUTLS Golden Fixture v2",
+    "Width": 1920,
+    "Height": 1080,
+    "FPS": 60,
+    "DurationFrames": 180,
+    "stack_top_first": true,
+    "motion_blur_enabled": true,
+    "shutter_angle": 180,
+    "shutter_samples": 4,
+    "active_comp_id": "comp-main",
+    "folders": [
+      {
+        "id": "fld-1",
+        "name": "Compositions",
+        "expanded": true
+      }
+    ],
+    "notes": [
+      {
+        "id": "note-1",
+        "title": "Cue Sheet",
+        "content": "Intro beat at frame 24"
+      }
+    ],
+    "Scene": {
+      "id": "comp-main",
+      "name": "Main Comp",
+      "folder_id": "fld-1",
+      "width": 1920,
+      "height": 1080,
+      "fps": 60,
+      "duration_frames": 180,
+      "motion_blur_enabled": true,
+      "shutter_angle": 180,
+      "shutter_samples": 4,
+      "Layers": [
+        { "ID": "l-0", "Name": "Backdrop", "Index": 0, "Muted": false, "Solo": false, "Locked": false },
+        { "ID": "l-1", "Name": "Hero Text", "Index": 1, "Muted": false, "Solo": false, "Locked": false }
+      ],
+      "Clips": [
+        {
+          "ID": "clip-bg",
+          "Name": "Backdrop Solid",
+          "Kind": "solid",
+          "LayerIndex": 0,
+          "StartFrame": 0,
+          "Duration": 180,
+          "Blend": "normal",
+          "ColorR": 0.08,
+          "ColorG": 0.1,
+          "ColorB": 0.14,
+          "GradientMode": "radial",
+          "Enabled": true,
+          "Params": [
+            { "Key": "opacity", "Label": "Opacity", "Value": 1, "Default": 1, "Min": 0, "Max": 1, "Step": 0.01 }
+          ]
+        },
+        {
+          "ID": "clip-title",
+          "Name": "Hero Title",
+          "Kind": "text",
+          "LayerIndex": 1,
+          "StartFrame": 0,
+          "Duration": 180,
+          "Blend": "screen",
+          "ColorR": 0.95,
+          "ColorG": 0.98,
+          "ColorB": 1.0,
+          "is_3d": true,
+          "motion_blur": true,
+          "anchor_x": 0.0,
+          "anchor_y": 0.0,
+          "Enabled": true,
+          "Text": {
+            "content": "PVVVIUTLS",
+            "font_family": "Segoe UI",
+            "font_size": 72,
+            "tracking": 4,
+            "line_height": 1.2,
+            "align": "center",
+            "stroke_width": 2,
+            "stroke_r": 0.1,
+            "stroke_g": 0.2,
+            "stroke_b": 0.3,
+            "reveal": 1.0,
+            "wave_amp": 0
+          },
+          "effects": [
+            {
+              "id": "fx-glow-1",
+              "name": "Bloom Glow",
+              "kind": "glow",
+              "enabled": true,
+              "params": [
+                { "Key": "threshold", "Label": "Threshold", "Value": 0.45, "Default": 0.45, "Min": 0, "Max": 1, "Step": 0.01 },
+                { "Key": "intensity", "Label": "Intensity", "Value": 1.1, "Default": 0.85, "Min": 0, "Max": 3, "Step": 0.05 },
+                { "Key": "radius", "Label": "Radius", "Value": 8, "Default": 6, "Min": 1, "Max": 24, "Step": 1 }
+              ]
+            }
+          ],
+          "masks": [
+            {
+              "id": "mask-1",
+              "name": "Mask 1",
+              "mode": "add",
+              "shape": "rect",
+              "params": [
+                { "Key": "pos_x", "Label": "Mask X", "Value": 0, "Default": 0, "Min": -1, "Max": 1, "Step": 0.01 },
+                { "Key": "pos_y", "Label": "Mask Y", "Value": 0, "Default": 0, "Min": -1, "Max": 1, "Step": 0.01 },
+                { "Key": "width", "Label": "Mask Width", "Value": 0.8, "Default": 0.55, "Min": 0.02, "Max": 2.0, "Step": 0.01 },
+                { "Key": "height", "Label": "Mask Height", "Value": 0.6, "Default": 0.55, "Min": 0.02, "Max": 2.0, "Step": 0.01 },
+                { "Key": "feather", "Label": "Mask Feather", "Value": 4, "Default": 0, "Min": 0, "Max": 80, "Step": 1 },
+                { "Key": "opacity", "Label": "Mask Opacity", "Value": 1, "Default": 1, "Min": 0, "Max": 1, "Step": 0.01 },
+                { "Key": "expansion", "Label": "Mask Expansion", "Value": 0, "Default": 0, "Min": -120, "Max": 120, "Step": 1 }
+              ]
+            }
+          ],
+          "Params": [
+            {
+              "Key": "pos_x",
+              "Label": "Position X",
+              "Value": 0,
+              "Default": 0,
+              "Min": -1,
+              "Max": 1,
+              "Step": 0.01,
+              "Keyframes": [
+                { "Frame": 0, "Value": -0.25, "Easing": "bezier", "Bezier": { "X1": 0.25, "Y1": 0.1, "X2": 0.25, "Y2": 1.0 } },
+                { "Frame": 60, "Value": 0.0, "Easing": "linear" }
+              ]
+            },
+            {
+              "Key": "scale",
+              "Label": "Scale",
+              "Value": 1.0,
+              "Default": 1.0,
+              "Min": 0.05,
+              "Max": 4.0,
+              "Step": 0.01,
+              "expression": "value + Math.sin(time * 2) * 0.05"
+            },
+            { "Key": "opacity", "Label": "Opacity", "Value": 1.0, "Default": 1.0, "Min": 0, "Max": 1, "Step": 0.01 }
+          ]
+        }
+      ],
+      "Graph": {
+        "Nodes": [
+          {
+            "ID": "n-lfo",
+            "Title": "Pulse LFO",
+            "Kind": "lfo",
+            "X": 60,
+            "Y": 80,
+            "Width": 144,
+            "Outputs": [{ "ID": "out", "Name": "Signal", "Type": "float" }],
+            "Params": [{ "Key": "freq", "Label": "Freq", "Value": 2.0, "Default": 1.0, "Min": 0.05, "Max": 20, "Step": 0.05 }],
+            "WorkerStatus": "healthy"
+          },
+          {
+            "ID": "n-out",
+            "Title": "Composite Out",
+            "Kind": "master_output",
+            "X": 320,
+            "Y": 80,
+            "Width": 144,
+            "Inputs": [{ "ID": "in", "Name": "Image", "Type": "rgba" }],
+            "WorkerStatus": "healthy"
+          }
+        ],
+        "Edges": []
+      }
+    },
+    "comps": [
+      {
+        "id": "comp-lower-third",
+        "name": "Lower Third",
+        "width": 1920,
+        "height": 1080,
+        "fps": 60,
+        "duration_frames": 120,
+        "Layers": [],
+        "Clips": [],
+        "Graph": { "Nodes": [], "Edges": [] }
+      }
+    ],
+    "Media": []
+  }
+}

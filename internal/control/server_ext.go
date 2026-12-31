@@ -3,9 +3,15 @@ package control
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
+	"time"
 
 	"avvvi/internal/export"
+	"avvvi/internal/graph"
+	"avvvi/internal/live"
+	"avvvi/internal/param"
 )
 
 func (s *Server) cmdCompList() any {
@@ -349,6 +355,411 @@ func (s *Server) cmdWorkspacePreset(raw json.RawMessage) (any, error) {
 	default:
 		return s.state.LayoutPresets, nil
 	}
+}
+
+func (s *Server) cmdWorkspaceProfile(raw json.RawMessage) (any, error) {
+	var p struct {
+		Profile string `json:"profile"` // "studio" | "live"
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	if p.Profile == "studio" || p.Profile == "live" {
+		s.state.SetWorkspaceProfile(p.Profile)
+	}
+	return map[string]any{
+		"profile":      s.state.WorkspaceProfileSig.Peek(),
+		"live_running": s.state.LiveTicker != nil && s.state.LiveTicker.IsRunning(),
+	}, nil
+}
+
+func (s *Server) cmdLiveClock(raw json.RawMessage) (any, error) {
+	var p struct {
+		BPM   float64 `json:"bpm"`
+		Tap   bool    `json:"tap"`
+		Reset bool    `json:"reset"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	if p.Reset && s.state.MasterClock != nil {
+		s.state.MasterClock.Reset()
+	}
+	if p.Tap {
+		s.state.TapLiveTempo()
+	}
+	if p.BPM > 0 {
+		s.state.SetLiveBPM(p.BPM)
+	}
+	snap := s.state.MasterClock.Snapshot()
+	return map[string]any{
+		"running":       snap.Running,
+		"time_seconds":  snap.TimeSeconds,
+		"tick_count":    snap.TickCount,
+		"bpm":           snap.BPM,
+		"beat":          snap.Beat,
+		"beat_phase":    snap.BeatPhase,
+		"bar":           snap.Bar,
+		"last_frame_ms": snap.LastFrameMS,
+		"avg_frame_ms":  snap.AvgFrameMS,
+		"budget_ms":     snap.BudgetMS,
+		"over_budget":   snap.OverBudget,
+	}, nil
+}
+
+func (s *Server) cmdCompExpose(raw json.RawMessage) (any, error) {
+	var p struct {
+		ClipID  string `json:"clip_id"`
+		PropKey string `json:"prop_key"`
+		Label   string `json:"label"`
+		Kind    string `json:"kind"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	exposed := s.state.ToggleExposeClipPropToLive(p.ClipID, p.PropKey, p.Label, param.Kind(p.Kind))
+	s.state.Project.RLock()
+	count := 0
+	if s.state.Project.Scene != nil {
+		count = len(s.state.Project.Scene.ExposedParams)
+	}
+	s.state.Project.RUnlock()
+	return map[string]any{"exposed": exposed, "total_exposed": count}, nil
+}
+
+func (s *Server) cmdClipSubPatch(raw json.RawMessage) (any, error) {
+	var p struct {
+		ClipID string `json:"clip_id"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	ok := s.state.AddSubPatchToClip(p.ClipID)
+	return map[string]any{"ok": ok}, nil
+}
+
+func (s *Server) cmdLiveGraph(raw json.RawMessage) (any, error) {
+	var p struct {
+		Action     string `json:"action"` // "list" | "add" | "connect" | "override"
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+		CompID     string `json:"comp_id"`
+		FromNodeID string `json:"from_node_id"`
+		FromPortID string `json:"from_port_id"`
+		ToNodeID   string `json:"to_node_id"`
+		ToPortID   string `json:"to_port_id"`
+		NodeID     string `json:"node_id"`
+		ParamID    string `json:"param_id"`
+		Value      any    `json:"value"`
+		ValueKind  string `json:"value_kind"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	switch p.Action {
+	case "add":
+		nd, err := s.state.AddLiveBridgeNode(graph.NodeKind(p.Kind), p.Name, p.CompID)
+		if err != nil {
+			return nil, err
+		}
+		return nd, nil
+	case "connect":
+		if s.state.LiveGraph == nil {
+			return nil, fmt.Errorf("live graph unavailable")
+		}
+		if err := s.state.LiveGraph.Connect(graph.Edge{
+			FromNodeID: p.FromNodeID, FromPortID: p.FromPortID,
+			ToNodeID: p.ToNodeID, ToPortID: p.ToPortID,
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"connected": true}, nil
+	case "override":
+		if s.state.LiveGraph == nil {
+			return nil, fmt.Errorf("live graph unavailable")
+		}
+		kind := param.Kind(p.ValueKind)
+		if !kind.Valid() {
+			if nd := s.state.LiveGraph.NodeByID(p.NodeID); nd != nil {
+				if d := nd.Schema.Find(p.ParamID); d != nil {
+					kind = d.Kind
+				}
+			}
+		}
+		if !kind.Valid() {
+			kind = param.KindString
+		}
+		val, err := param.CoerceJSONValue(kind, p.Value)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.state.LiveGraph.SetOverride(p.NodeID, p.ParamID, val); err != nil {
+			return nil, err
+		}
+		return map[string]any{"overridden": true}, nil
+	default:
+		return s.state.LiveGraph, nil
+	}
+}
+
+func (s *Server) cmdRigPackage(raw json.RawMessage) (any, error) {
+	var p struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.state.PackageActiveCompAsRig(p.Path, p.Name); err != nil {
+		return nil, err
+	}
+	return map[string]any{"packaged": p.Path}, nil
+}
+
+func (s *Server) cmdRigImport(raw json.RawMessage) (any, error) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	nd, err := s.state.ImportRigFile(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return nd, nil
+}
+
+func (s *Server) cmdWebImport(raw json.RawMessage) (any, error) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	cid, err := s.state.ImportWebSource(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"clip_id": cid}, nil
+}
+
+func (s *Server) cmdWebTrigger(raw json.RawMessage) (any, error) {
+	var p struct {
+		ClipID    string `json:"clip_id"`
+		TriggerID string `json:"trigger_id"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	evs, err := s.state.TriggerWebSource(p.ClipID, p.TriggerID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"events": evs}, nil
+}
+
+func (s *Server) cmdImportPSD(raw json.RawMessage) (any, error) {
+	var p struct {
+		Path       string `json:"path"`
+		FolderMode string `json:"folder_mode"` // "expand" | "precomp"
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.state.ImportPSDFile(p.Path, p.FolderMode)
+}
+
+func (s *Server) cmdImportSVG(raw json.RawMessage) (any, error) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	n, err := s.state.ImportSVGFile(p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"imported_paths": n}, nil
+}
+
+func (s *Server) cmdCueControl(raw json.RawMessage) (any, error) {
+	var p struct {
+		Action      string  `json:"action"` // "status" | "take" | "off" | "step" | "set_points"
+		InFrame     int     `json:"in_frame"`
+		LoopStart   int     `json:"loop_start"`
+		LoopEnd     int     `json:"loop_end"`
+		OutEnd      int     `json:"out_end"`
+		CutPoint    int     `json:"cut_point"`
+		CutOffsetMS float64 `json:"cut_offset_ms"`
+		OBSScene    string  `json:"obs_scene"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	cm := s.state.CueMachine
+	if cm == nil {
+		return nil, fmt.Errorf("cue machine unavailable")
+	}
+	cutFired := false
+	switch p.Action {
+	case "set_points":
+		cm.SetPoints(live.CuePoints{
+			InFrame: p.InFrame, LoopStart: p.LoopStart, LoopEnd: p.LoopEnd,
+			OutEnd: p.OutEnd, CutPoint: p.CutPoint, CutOffsetMS: p.CutOffsetMS,
+		})
+	case "take":
+		cm.Take()
+	case "off":
+		cm.Off()
+	case "step":
+		f, cut := cm.Step(s.state.Project.FPS)
+		cutFired = cut
+		s.state.SeekFrame(f)
+		if cut && p.OBSScene != "" && s.state.OBSClient != nil && s.state.OBSClient.Connected() {
+			_ = s.state.OBSClient.SetCurrentProgramScene(p.OBSScene)
+		}
+	}
+	st, frame, pts := cm.Status()
+	return map[string]any{
+		"state":     st,
+		"frame":     frame,
+		"cut_fired": cutFired,
+		"points":    pts,
+	}, nil
+}
+
+func (s *Server) cmdOBSControl(raw json.RawMessage) (any, error) {
+	var p struct {
+		Action   string `json:"action"` // "status" | "connect" | "disconnect" | "switch_scene"
+		URL      string `json:"url"`
+		Password string `json:"password"`
+		Scene    string `json:"scene"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	obs := s.state.OBSClient
+	if obs == nil {
+		return nil, fmt.Errorf("obs client unavailable")
+	}
+	switch p.Action {
+	case "connect":
+		if p.URL == "" {
+			p.URL = "ws://127.0.0.1:4455"
+		}
+		if err := obs.Connect(p.URL, p.Password, 4*time.Second); err != nil {
+			return nil, err
+		}
+	case "disconnect":
+		obs.Close()
+	case "switch_scene":
+		if err := obs.SetCurrentProgramScene(p.Scene); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"connected": obs.Connected()}, nil
+}
+
+func (s *Server) cmdExposedList() any {
+	s.state.Project.RLock()
+	defer s.state.Project.RUnlock()
+	if s.state.Project.Scene == nil {
+		return []any{}
+	}
+	return s.state.Project.Scene.ExposedParams
+}
+
+func (s *Server) cmdExposedSet(raw json.RawMessage) (any, error) {
+	var p struct {
+		ID    string `json:"id"`
+		Kind  string `json:"kind"`
+		Value any    `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	k := param.Kind(p.Kind)
+	if !k.Valid() {
+		k = param.KindString
+	}
+	val, err := param.CoerceJSONValue(k, p.Value)
+	if err != nil {
+		return nil, err
+	}
+
+	s.state.Project.Lock()
+	sc := s.state.Project.Scene
+	updated := false
+	if sc != nil {
+		for i := range sc.ExposedParams {
+			ep := &sc.ExposedParams[i]
+			if ep.ID != p.ID {
+				continue
+			}
+			cl := s.state.Project.ClipByID(ep.ClipID)
+			if cl != nil {
+				switch ep.PropKey {
+				case "text", "text.content":
+					txt := val.AsString()
+					cl.TextContent = txt
+					if cl.Text != nil {
+						cl.Text.Content = txt
+					}
+				case "color":
+					cl.ColorR, cl.ColorG, cl.ColorB = val.Color.R, val.Color.G, val.Color.B
+				default:
+					if ps := cl.Param(ep.PropKey); ps != nil {
+						ps.Value = val.AsFloat()
+					}
+				}
+				ep.Descriptor.Default = val
+				updated = true
+			}
+		}
+	}
+	s.state.Project.Unlock()
+
+	if s.state.LiveGraph != nil {
+		for _, nd := range s.state.LiveGraph.Nodes {
+			if nd.Kind == graph.KindCompTOP {
+				_ = s.state.LiveGraph.SetOverride(nd.ID, p.ID, val)
+			}
+		}
+	}
+	if updated {
+		s.state.MarkDirty()
+	}
+	return map[string]any{"updated": updated, "id": p.ID}, nil
+}
+
+// handleDataIngest accepts HTTP POST /data/<nodeID> JSON payloads directly into LiveBus DataCHOP!
+func (s *Server) handleDataIngest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, RPCResponse{OK: false, Error: "POST required"})
+		return
+	}
+	nodeID := strings.TrimPrefix(r.URL.Path, "/data/")
+	nodeID = strings.TrimSpace(strings.Trim(nodeID, "/"))
+	if nodeID == "" {
+		writeJSON(w, http.StatusBadRequest, RPCResponse{OK: false, Error: "missing node id in /data/<nodeID>"})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	if s.state.LiveBus == nil {
+		writeJSON(w, http.StatusServiceUnavailable, RPCResponse{OK: false, Error: "live data bus not initialized"})
+		return
+	}
+	if err := s.state.LiveBus.IngestDataJSON(nodeID, body); err != nil {
+		writeJSON(w, http.StatusBadRequest, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, RPCResponse{OK: true, Result: map[string]any{"node_id": nodeID, "ingested": true}})
 }
 
 func (s *Server) cmdExportAdvanced(raw json.RawMessage) (any, error) {

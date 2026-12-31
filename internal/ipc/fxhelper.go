@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"avvvi/internal/procjob"
 )
 
 // ProtocolVersion matches Batkixni/fx-helpers protocol: 1.
@@ -23,17 +24,25 @@ const ProtocolVersion = 1
 type HelperKind string
 
 const (
-	HelperAEX HelperKind = "aex-helper"
-	HelperOFX HelperKind = "ofx-helper"
+	HelperAEX     HelperKind = "aex-helper"
+	HelperOFX     HelperKind = "ofx-helper"
+	HelperEC      HelperKind = "ec-helper"
+	HelperLua     HelperKind = "lua-helper"
 )
 
-// DetectHelperKind determines whether a plugin path belongs to ofx-helper (.ofx / .ofx.bundle)
-// or aex-helper (.aex / .plugin).
+// DetectHelperKind determines whether a plugin path belongs to ofx-helper (.ofx / .ofx.bundle),
+// ec-helper (EffectCraft Rust effects), or aex-helper (.aex / .plugin).
 func DetectHelperKind(helperHint, pluginPath string) HelperKind {
+	if helperHint == string(HelperEC) {
+		return HelperEC
+	}
 	if helperHint == string(HelperOFX) {
 		return HelperOFX
 	}
 	lower := strings.ToLower(strings.TrimSpace(pluginPath))
+	if strings.HasPrefix(lower, "ec:") || strings.HasPrefix(lower, "effectcraft:") {
+		return HelperEC
+	}
 	if strings.Contains(lower, ".ofx") {
 		return HelperOFX
 	}
@@ -218,6 +227,16 @@ func (w *FXWorker) State() (WorkerState, string, int) {
 	return w.state, w.lastError, w.restarts
 }
 
+// PID returns the OS process ID of the running child worker, or 0 if not running.
+func (w *FXWorker) PID() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cmd != nil && w.cmd.Process != nil {
+		return w.cmd.Process.Pid
+	}
+	return 0
+}
+
 // Start launches the fx-helpers child process and verifies protocol: 1 via ping.
 // If the binary is not present on disk, it enters StateMockHealthy cleanly without crashing.
 func (w *FXWorker) Start(ctx context.Context) error {
@@ -258,6 +277,7 @@ func (w *FXWorker) Start(ctx context.Context) error {
 		w.lastError = err.Error()
 		return err
 	}
+	_ = procjob.AssignProcess(cmd)
 
 	scanner := bufio.NewScanner(stdoutPipe)
 	// Allow up to 64 MiB base64 JSON lines for high-res RGBA frames.
@@ -353,7 +373,7 @@ func (w *FXWorker) RenderFrame(width, height int, timeSec, fps float64, params [
 		return fmt.Errorf("worker %s unavailable (%s)", w.Kind, w.state)
 	}
 	// Ensure plugin/bundle is loaded inside this worker process before first render (required by ofx-helper!).
-	if w.PluginPath != "" && w.loadedPath != w.PluginPath {
+	if w.Kind != HelperEC && w.PluginPath != "" && w.loadedPath != w.PluginPath {
 		lresp, lerr := w.roundTripLocked(fxRequest{Op: "load", Path: w.PluginPath})
 		if lerr != nil {
 			w.markCrashedLocked(lerr)

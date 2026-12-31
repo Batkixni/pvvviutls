@@ -148,6 +148,7 @@ func (s *StudioState) CreateNewProject(projName, compName string, w, h int, fps 
 	s.Cache.Invalidate()
 	engine.ClearVideoCache()
 	engine.ClearAudioCache()
+	s.resetLiveGraphForProject()
 
 	s.MediaRevSig.Update(func(v int) int { return v + 1 })
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
@@ -250,6 +251,10 @@ func (s *StudioState) HandleDroppedFiles(paths []string, addToTimeline bool) int
 		ext := strings.ToLower(filepath.Ext(p))
 		lowerPath := strings.ToLower(p)
 		switch {
+		case isWebSourceDropPath(p):
+			if _, err := s.ImportWebSource(p); err == nil {
+				imported++
+			}
 		case ext == ".pvv" || ext == ".avvvi":
 			if err := s.OpenProjectFile(p); err == nil {
 				if s.Manager != nil {
@@ -269,6 +274,18 @@ func (s *StudioState) HandleDroppedFiles(paths []string, addToTimeline bool) int
 				if err := s.LoadPluginIntoClip(newCID, p, ""); err == nil {
 					imported++
 				}
+			}
+		case ext == ".psd" || ext == ".psb":
+			if _, err := s.ImportPSDFile(p, "expand"); err == nil {
+				imported++
+			}
+		case ext == ".svg":
+			if _, err := s.ImportSVGFile(p); err == nil {
+				imported++
+			}
+		case ext == ".pvv-rig":
+			if _, err := s.ImportRigFile(p); err == nil {
+				imported++
 			}
 		case ext == ".anm2" || ext == ".lua":
 			if raw, err := os.ReadFile(p); err == nil {
@@ -385,13 +402,15 @@ func (s *StudioState) AddPluginEffectToClip(clipID, pluginPath, effectID string)
 		s.StatusSig.Set("Add a layer first to apply plugin")
 		return fmt.Errorf("select a layer first")
 	}
-	absPath, err := filepath.Abs(pluginPath)
-	if err == nil {
-		pluginPath = filepath.Clean(absPath)
-	} else {
-		pluginPath = filepath.Clean(pluginPath)
-	}
 	kind := ipc.DetectHelperKind("", pluginPath)
+	if kind != ipc.HelperEC {
+		absPath, err := filepath.Abs(pluginPath)
+		if err == nil {
+			pluginPath = filepath.Clean(absPath)
+		} else {
+			pluginPath = filepath.Clean(pluginPath)
+		}
+	}
 
 	s.nextID++
 	efID := fmt.Sprintf("fx-%d", s.nextID)
@@ -820,6 +839,13 @@ func (s *StudioState) ApplyExtensionSmart(ext plugins.Extension) {
 			_ = s.AddPluginEffectToClip(cid, ext.Path, ext.Description)
 		} else {
 			cid, _ := s.AddQuickNode(ext.Name, engine.NodePluginWorker, engine.ClipKindPlugin, ipc.HelperOFX)
+			_ = s.LoadPluginIntoClip(cid, ext.Path, ext.Description)
+		}
+	case plugins.ExtEC:
+		if cid := s.resolveEffectTargetClip(""); cid != "" {
+			_ = s.AddPluginEffectToClip(cid, ext.Path, ext.Description)
+		} else {
+			cid, _ := s.AddQuickNode(ext.Name, engine.NodePluginWorker, engine.ClipKindPlugin, ipc.HelperEC)
 			_ = s.LoadPluginIntoClip(cid, ext.Path, ext.Description)
 		}
 	case plugins.ExtAUF2:

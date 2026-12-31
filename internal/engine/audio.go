@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"avvvi/internal/procjob"
 )
 
 const (
@@ -190,6 +192,7 @@ func decodeAudioViaFFmpeg(path string) ([]int16, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	_ = procjob.AssignProcess(cmd)
 	raw, readErr := io.ReadAll(stdout)
 	_ = cmd.Wait()
 	if readErr != nil || len(raw) < 4 {
@@ -348,7 +351,11 @@ func ProbeAudioDurationSec(path string) float64 {
 	hideEngineCmd(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return 0
+	}
+	_ = procjob.AssignProcess(cmd)
+	if err := cmd.Wait(); err != nil {
 		return 0
 	}
 	var parsed struct {

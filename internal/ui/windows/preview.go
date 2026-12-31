@@ -902,11 +902,11 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 								continue
 							}
 							isSelMask := mk.ID == selMaskID
-							maskCol := s.RGBA(250, 204, 21, 0.58)
+							maskCol := theme.ColorAccent.Alpha(0.58)
 							strokeW := float32(1.4)
 							hHalf := float32(3.5)
 							if isSelMask {
-								maskCol = s.RGB(250, 204, 21)
+								maskCol = theme.ColorAccent
 								strokeW = 2.2
 								hHalf = 4.5
 							}
@@ -1029,6 +1029,9 @@ func renderPreviewViewportFor(st *StudioState, targetSig *ui.Signal[string]) {
 				ui.Text(info).Style(theme.StyleMonoTabular, s.FontSize(theme.TextXS), s.TextColor(theme.ColorAccent))
 			})
 		})
+
+		// Live-Mode-Only Frame Budget HUD (4.2ms / 16.6ms + BPM + Tap Tempo); completely hidden in Studio mode.
+		renderLiveBudgetHUD(st)
 
 		// Inline Text Editor Bar (appears when double-clicking a Text Layer directly on Preview!)
 		ui.Show(inlineEditSig, func() {
@@ -1263,8 +1266,22 @@ func renderPreviewWindowFor(st *StudioState, win func() *mygo.Window, winID Wind
 				}).Style(theme.StyleMonoTabular, s.FontSize(theme.TextXS), s.TextColor(theme.ColorTextMuted), s.NoWrap(true))
 			})
 
-			// Right: Proxy Resolution + Viewport Zoom
+			// Right: Live RAM indicator + Free RAM button + Proxy Resolution + Viewport Zoom
 			ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+				ui.ButtonBase().Style(
+					s.Height(22), s.PaddingX(6), s.Radius(theme.RadiusXS),
+					s.Background(theme.ColorControl), s.BorderWidth(theme.BorderHairline),
+					s.BorderColor(theme.ColorBorder), s.Align(s.Center), s.Gap(4),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(theme.ColorControlHover)),
+				).Tooltip("Free RAM Preview & decoded video caches now").OnClick(func() {
+					st.PurgeRAMCache()
+				}).Children(func() {
+					ui.Text(func() string {
+						_ = st.CacheRevSig.Get()
+						return fmt.Sprintf("RAM %dM · Free", st.RAMUsageMBSig.Get())
+					}).Style(theme.StyleMonoTabular, s.FontSize(10), s.TextColor(theme.ColorTextSecondary), s.NoWrap(true))
+				})
+				ui.Box().Style(s.Width(1), s.Height(14), s.Background(theme.ColorBorder), s.MarginX(4))
 				proxyBtn("1:1", engine.ProxyFull)
 				proxyBtn("1/2", engine.ProxyHalf)
 				proxyBtn("1/4", engine.ProxyQuarter)

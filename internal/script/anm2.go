@@ -77,7 +77,21 @@ func ParseAviUtlScript(name, source string) ScriptMeta {
 			defV, _ := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
 			meta.Params = append(meta.Params, engine.ParamSpec{
 				Key: fmt.Sprintf("check_%d", len(meta.Params)), Label: label,
-				Value: defV, Default: defV, Min: 0, Max: 1, Step: 1,
+				Value: defV, Default: defV, Min: 0, Max: 1, Step: 1, PluginType: "checkbox",
+			})
+
+		case strings.HasPrefix(directive, "color"):
+			hexStr := strings.TrimSpace(spec)
+			label := "Color"
+			if comma := strings.IndexByte(spec, ','); comma > 0 {
+				label = strings.TrimSpace(spec[:comma])
+				hexStr = strings.TrimSpace(spec[comma+1:])
+			}
+			hexStr = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(hexStr), "0x"), "#")
+			rgb, _ := strconv.ParseUint(hexStr, 16, 32)
+			meta.Params = append(meta.Params, engine.ParamSpec{
+				Key: fmt.Sprintf("color_%d", len(meta.Params)), Label: label,
+				Value: float64(rgb), Default: float64(rgb), Min: 0, Max: 0xFFFFFF, Step: 1, PluginType: "color",
 			})
 		}
 	}

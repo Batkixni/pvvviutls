@@ -15,6 +15,7 @@ import (
 	"avvvi/internal/engine"
 	"avvvi/internal/i18n"
 	"avvvi/internal/ipc"
+	"avvvi/internal/live"
 	"avvvi/internal/ui/windows"
 )
 
@@ -78,6 +79,8 @@ func (s *Server) Start() error {
 	})
 	mux.HandleFunc("/rpc", s.handleRPC)
 	mux.HandleFunc("/mcp", s.handleMCPHTTP)
+	mux.HandleFunc("/data/", s.handleDataIngest)
+	mux.HandleFunc("/control", s.handleWebControlSurface)
 
 	s.srv = &http.Server{
 		Handler:           mux,
@@ -143,6 +146,10 @@ func (s *Server) Dispatch(method string, raw json.RawMessage) (any, error) {
 		run(func() (any, error) { return s.cmdProjectOpen(raw) })
 	case "workspace.mode":
 		run(func() (any, error) { return s.cmdWorkspaceMode(raw) })
+	case "workspace.profile":
+		run(func() (any, error) { return s.cmdWorkspaceProfile(raw) })
+	case "live.clock":
+		run(func() (any, error) { return s.cmdLiveClock(raw) })
 	case "preview.proxy":
 		run(func() (any, error) { return s.cmdPreviewProxy(raw) })
 	case "cache.purge":
@@ -195,12 +202,24 @@ func (s *Server) Dispatch(method string, raw json.RawMessage) (any, error) {
 		run(func() (any, error) { return s.cmdImportAEP(raw) })
 	case "import.exo":
 		run(func() (any, error) { return s.cmdImportEXO(raw) })
+	case "import.psd":
+		run(func() (any, error) { return s.cmdImportPSD(raw) })
+	case "import.svg":
+		run(func() (any, error) { return s.cmdImportSVG(raw) })
 	case "script.load":
 		run(func() (any, error) { return s.cmdScriptLoad(raw) })
 	case "worker.control":
 		run(func() (any, error) { return s.cmdWorkerControl(raw) })
 	case "window.control":
 		run(func() (any, error) { return s.cmdWindowControl(raw) })
+	case "projection.list":
+		run(func() (any, error) { return live.EnumDisplayMonitors(), nil })
+	case "projection.open":
+		run(func() (any, error) { return s.cmdProjectionOpen(raw) })
+	case "projection.mapping.get":
+		run(func() (any, error) { return s.cmdProjectionMappingGet(), nil })
+	case "projection.mapping.set":
+		run(func() (any, error) { return s.cmdProjectionMappingSet(raw) })
 	case "settings.set":
 		run(func() (any, error) { return s.cmdSettingsSet(raw) })
 	case "render.frame":
@@ -219,6 +238,28 @@ func (s *Server) Dispatch(method string, raw json.RawMessage) (any, error) {
 		run(func() (any, error) { return s.cmdCompPrecompose(raw) })
 	case "comp.settings":
 		run(func() (any, error) { return s.cmdCompSettings(raw) })
+	case "comp.expose":
+		run(func() (any, error) { return s.cmdCompExpose(raw) })
+	case "clip.subpatch":
+		run(func() (any, error) { return s.cmdClipSubPatch(raw) })
+	case "live.graph":
+		run(func() (any, error) { return s.cmdLiveGraph(raw) })
+	case "rig.package":
+		run(func() (any, error) { return s.cmdRigPackage(raw) })
+	case "rig.import":
+		run(func() (any, error) { return s.cmdRigImport(raw) })
+	case "web.import":
+		run(func() (any, error) { return s.cmdWebImport(raw) })
+	case "web.trigger":
+		run(func() (any, error) { return s.cmdWebTrigger(raw) })
+	case "cue.control":
+		run(func() (any, error) { return s.cmdCueControl(raw) })
+	case "obs.control":
+		run(func() (any, error) { return s.cmdOBSControl(raw) })
+	case "exposed.list":
+		run(func() (any, error) { return s.cmdExposedList(), nil })
+	case "exposed.set":
+		run(func() (any, error) { return s.cmdExposedSet(raw) })
 	case "clip.effect_add":
 		run(func() (any, error) { return s.cmdClipEffectAdd(raw) })
 	case "clip.effect_param":
@@ -1031,6 +1072,81 @@ func (s *Server) cmdExportMP4(raw json.RawMessage) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown export action %q", p.Action)
 	}
+}
+
+func (s *Server) cmdProjectionOpen(raw json.RawMessage) (any, error) {
+	var p struct {
+		Monitor int  `json:"monitor"`
+		Close   bool `json:"close"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	if s.state.Manager == nil {
+		return nil, fmt.Errorf("window manager unavailable")
+	}
+	if p.Close {
+		s.state.Manager.CloseProjectionWindow()
+		return map[string]any{"open": false}, nil
+	}
+	if err := s.state.Manager.OpenProjectionWindow(p.Monitor); err != nil {
+		return nil, err
+	}
+	return map[string]any{"open": true, "monitor": p.Monitor}, nil
+}
+
+func (s *Server) cmdProjectionMappingGet() map[string]any {
+	return map[string]any{
+		"slices":         s.state.WarpSlices,
+		"show_grid":      s.state.WarpGridSig.Peek(),
+		"test_pattern":   s.state.WarpTestPatternSig.Peek(),
+		"bypass":         s.state.WarpBypassSig.Peek(),
+		"blackout":       s.state.WarpBlackoutSig.Peek(),
+		"edit_on_screen": s.state.WarpEditOnOutSig.Peek(),
+	}
+}
+
+func (s *Server) cmdProjectionMappingSet(raw json.RawMessage) (any, error) {
+	var p struct {
+		Slices       []live.WarpSlice `json:"slices,omitempty"`
+		ShowGrid     *bool            `json:"show_grid,omitempty"`
+		TestPattern  *bool            `json:"test_pattern,omitempty"`
+		Bypass       *bool            `json:"bypass,omitempty"`
+		Blackout     *bool            `json:"blackout,omitempty"`
+		EditOnScreen *bool            `json:"edit_on_screen,omitempty"`
+		OpenEditor   *bool            `json:"open_editor,omitempty"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	if p.ShowGrid != nil {
+		s.state.WarpGridSig.Set(*p.ShowGrid)
+	}
+	if p.TestPattern != nil {
+		s.state.WarpTestPatternSig.Set(*p.TestPattern)
+	}
+	if p.Bypass != nil {
+		s.state.WarpBypassSig.Set(*p.Bypass)
+	}
+	if p.Blackout != nil {
+		s.state.WarpBlackoutSig.Set(*p.Blackout)
+	}
+	if p.EditOnScreen != nil {
+		s.state.WarpEditOnOutSig.Set(*p.EditOnScreen)
+	}
+	if len(p.Slices) > 0 {
+		s.state.SetWarpSlices(p.Slices)
+	} else {
+		s.state.ForceRefreshProjectionOutput()
+	}
+	if p.OpenEditor != nil && s.state.Manager != nil {
+		s.state.Manager.SetVisible(windows.WinProjectionMap, *p.OpenEditor)
+	}
+	return s.cmdProjectionMappingGet(), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

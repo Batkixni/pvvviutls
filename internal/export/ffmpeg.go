@@ -13,7 +13,40 @@ import (
 	"time"
 
 	"avvvi/internal/engine"
+	"avvvi/internal/procjob"
 )
+
+var (
+	hwEncOnce sync.Once
+	hwEncName string // "h264_nvenc" | "h264_amf" | "h264_qsv" | ""
+)
+
+// DetectHardwareH264Encoder probes ffmpeg once for an available GPU H.264 hardware encoder
+// (NVIDIA NVENC, AMD AMF, or Intel Quick Sync) to offload export encoding from CPU.
+func DetectHardwareH264Encoder() string {
+	hwEncOnce.Do(func() {
+		ffmpegPath, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+		cmd := exec.Command(ffmpegPath, "-hide_banner", "-encoders")
+		hideCmdWindow(cmd)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if cmd.Start() == nil {
+			_ = procjob.AssignProcess(cmd)
+			_ = cmd.Wait()
+		}
+		txt := strings.ToLower(out.String())
+		for _, enc := range []string{"h264_nvenc", "h264_amf", "h264_qsv"} {
+			if strings.Contains(txt, enc) {
+				hwEncName = enc
+				return
+			}
+		}
+	})
+	return hwEncName
+}
 
 // Options configures a deterministic offline FFmpeg export job.
 type Options struct {
@@ -146,6 +179,17 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		}
 	}
 
+	// Write single-file outputs to a temporary sibling path first, then rename atomically on success.
+	// On cancel or error, the partial staging file is deleted after ffmpeg exits so zero residual files remain.
+	actualOutPath := opts.OutputPath
+	var stagingPath string
+	if codec != "png_seq" {
+		ext := filepath.Ext(opts.OutputPath)
+		base := strings.TrimSuffix(opts.OutputPath, ext)
+		stagingPath = fmt.Sprintf("%s.pvvtmp_%d%s", base, time.Now().UnixNano(), ext)
+		actualOutPath = stagingPath
+	}
+
 	args := []string{
 		"-y",
 		"-f", "rawvideo",
@@ -163,17 +207,35 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		if hasAudio {
 			args = append(args, "-c:a", "libopus", "-b:a", "160k", "-shortest")
 		}
-		args = append(args, opts.OutputPath)
+		args = append(args, actualOutPath)
 	case "prores":
 		args = append(args, "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuva444p10le")
 		if hasAudio {
 			args = append(args, "-c:a", "pcm_s16le", "-shortest")
 		}
-		args = append(args, opts.OutputPath)
+		args = append(args, actualOutPath)
 	case "gif":
-		args = append(args, "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", opts.OutputPath)
+		args = append(args, "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", actualOutPath)
 	case "png_seq":
-		args = append(args, "-c:v", "png", opts.OutputPath)
+		args = append(args, "-c:v", "png", actualOutPath)
+	case "h264_hw":
+		enc := DetectHardwareH264Encoder()
+		if enc == "" {
+			enc = "libx264"
+		}
+		args = append(args, "-c:v", enc)
+		if enc == "libx264" {
+			args = append(args, "-preset", opts.Preset, "-crf", strconv.Itoa(opts.CRF))
+		} else if opts.BitrateKbps > 0 {
+			args = append(args, "-b:v", fmt.Sprintf("%dk", opts.BitrateKbps))
+		} else {
+			args = append(args, "-b:v", "12000k")
+		}
+		args = append(args, "-pix_fmt", "yuv420p")
+		if hasAudio {
+			args = append(args, "-c:a", "aac", "-b:a", "192k", "-shortest")
+		}
+		args = append(args, "-movflags", "+faststart", actualOutPath)
 	default: // h264 mp4
 		args = append(args, "-c:v", "libx264", "-preset", opts.Preset)
 		if opts.BitrateKbps > 0 {
@@ -185,7 +247,7 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		if hasAudio {
 			args = append(args, "-c:a", "aac", "-b:a", "192k", "-shortest")
 		}
-		args = append(args, "-movflags", "+faststart", opts.OutputPath)
+		args = append(args, "-movflags", "+faststart", actualOutPath)
 	}
 
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
@@ -202,6 +264,7 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 		p.finish("", fmt.Errorf("ffmpeg start: %w", err), total, startTime, onUpdate)
 		return
 	}
+	_ = procjob.AssignProcess(cmd)
 
 	// Bounded channel enforces strict backpressure: producer pauses when FFmpeg is slower,
 	// preventing unbounded RAM growth / OOM on long exports.
@@ -248,14 +311,30 @@ func (p *Pipeline) run(ctx context.Context, ffmpegPath string, project *engine.P
 
 	waitErr := cmd.Wait()
 	logTail := tailLines(stderr.String(), 8)
+	cleanupPartial := func() {
+		if stagingPath != "" {
+			_ = os.Remove(stagingPath)
+		}
+	}
 	switch {
 	case ctx.Err() != nil:
+		cleanupPartial()
 		p.finish(logTail, fmt.Errorf("export canceled"), total, startTime, onUpdate)
 	case writeErr != nil:
+		cleanupPartial()
 		p.finish(logTail, fmt.Errorf("pipe write failed: %w", writeErr), total, startTime, onUpdate)
 	case waitErr != nil:
+		cleanupPartial()
 		p.finish(logTail, fmt.Errorf("ffmpeg exited with error: %w", waitErr), total, startTime, onUpdate)
 	default:
+		if stagingPath != "" {
+			_ = os.Remove(opts.OutputPath)
+			if err := os.Rename(stagingPath, opts.OutputPath); err != nil {
+				cleanupPartial()
+				p.finish(logTail, fmt.Errorf("finalize output failed: %w", err), total, startTime, onUpdate)
+				return
+			}
+		}
 		p.finish(logTail, nil, total, startTime, onUpdate)
 	}
 }

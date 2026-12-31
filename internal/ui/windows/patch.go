@@ -124,8 +124,62 @@ func renderPatchWindow(st *StudioState, win func() *mygo.Window) {
 	})
 }
 
-// renderPatchBody renders the live vvvv/TiXL/Blender operator toolbar + canvas (shared by Multi-Window & Docked AE mode).
+// renderPatchBody renders the unified TouchDesigner-style TOP/CHOP Network (default)
+// with a clean toggle to inspect legacy Scene FX nodes (shared by Multi-Window & Docked mode).
 func renderPatchBody(st *StudioState) {
+	ui.Column().Style(theme.StyleFill, s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+		// Compact Graph View Switcher: TOP / CHOP Network vs Legacy Scene FX
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(28),
+			s.PaddingX(theme.Space2+2),
+			s.Background(theme.ColorCanvas),
+			s.BorderWidth(0, 0, theme.BorderHairline, 0),
+			s.BorderColor(theme.ColorBorderSubtle),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+		).Children(func() {
+			tabBtn := func(key, label string) {
+				ui.ButtonBase().Style(
+					s.Height(20), s.PaddingX(theme.Space2), s.Radius(theme.RadiusXS),
+					s.Background(func() s.Color {
+						if st.LivePatchTabSig.Get() == key {
+							return theme.ColorAccentMuted
+						}
+						return s.Transparent
+					}),
+					s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(theme.ColorSubtleHover)),
+				).OnClick(func() {
+					st.LivePatchTabSig.Set(key)
+				}).Children(func() {
+					ui.Text(label).Style(s.FontSize(10.5), s.FontWeight(theme.WeightSemi), s.TextColor(func() s.Color {
+						if st.LivePatchTabSig.Get() == key {
+							return theme.ColorAccent
+						}
+						return theme.ColorTextMuted
+					}), s.NoWrap(true))
+				})
+			}
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space1)).Children(func() {
+				tabBtn("live", "Live Graph")
+				tabBtn("legacy", "Layer FX")
+			})
+			ui.Text("Drag output dot to input dot · Right-click input dot to disconnect").Style(
+				s.FontSize(10), s.TextColor(theme.ColorTextMuted), s.NoWrap(true),
+			)
+		})
+
+		ui.Dynamic(func() {
+			if st.LivePatchTabSig.Get() != "legacy" {
+				renderLiveTOPCHOPCanvas(st)
+				return
+			}
+			renderLegacyPatchBody(st)
+		})
+	})
+}
+
+func renderLegacyPatchBody(st *StudioState) {
 	panX := ui.NewSignal(float32(0))
 	panY := ui.NewSignal(float32(0))
 	wireRev := ui.NewSignal(0)

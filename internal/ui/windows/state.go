@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -19,12 +21,16 @@ import (
 	"avvvi/internal/audio"
 	"avvvi/internal/engine"
 	"avvvi/internal/export"
+	"avvvi/internal/graph"
 	"avvvi/internal/i18n"
 	"avvvi/internal/importer"
 	"avvvi/internal/ipc"
+	"avvvi/internal/live"
+	"avvvi/internal/param"
 	"avvvi/internal/plugins"
 	"avvvi/internal/script"
 	"avvvi/internal/ui/components"
+	"avvvi/internal/websource"
 )
 
 // KeyframeRef uniquely identifies a keyframe in a clip or patch node parameter for selection/dragging.
@@ -125,6 +131,41 @@ type StudioState struct {
 	QuickAddWinSig   *ui.Signal[WindowID]
 	QuickAddQuerySig *ui.Signal[string]
 
+	// Dual-Mode Workspace (Studio Pull vs Live 60Hz Push) & Master Clock + Unified Live Graph
+	WorkspaceProfileSig *ui.Signal[string] // "studio" | "live"
+	MasterClock         *engine.MasterClock
+	LiveTicker          *engine.LiveTicker
+	LiveBuffer          *engine.DoubleBufferFrame
+	LiveClockSnapSig    *ui.Signal[engine.ClockSnapshot]
+	LiveGraph           *graph.DAG
+	LiveRuntime         *graph.Runtime
+	LiveBus             *graph.LiveChannelBus
+	SelectedLiveNodeSig *ui.Signal[string]
+	LivePatchTabSig     *ui.Signal[string] // "live" | "legacy"
+	RAMUsageMBSig       *ui.Signal[int]
+	CueMachine           *live.CueMachine
+	OBSClient            *live.OBSClient
+	WarpSlices           []live.WarpSlice
+	WarpSelectedSliceSig *ui.Signal[string]
+	WarpRevSig           *ui.Signal[int]
+	WarpGridSig          *ui.Signal[bool]
+	WarpTestPatternSig   *ui.Signal[bool]
+	WarpBypassSig        *ui.Signal[bool]
+	WarpBlackoutSig      *ui.Signal[bool]
+	WarpEditOnOutSig     *ui.Signal[bool]
+	ProjMapVisSig        *ui.Signal[bool]
+	ProjMapTopSig        *ui.Signal[bool]
+	ProjOutputRevSig     *ui.Signal[int]
+	projectionRGBA       *image.RGBA
+	projectionBitmap     *ui.Bitmap
+	projWarpSrc          engine.FrameBuffer
+	projWarpDst          engine.FrameBuffer
+	psdWatcher           *importer.PSDWatcher
+	webMu               sync.Mutex
+	webWorkers          map[string]*websource.WebWorker
+	ecEffects           []plugins.Extension
+	ofxEffects          []plugins.Extension
+
 	// Window visibility & Always-on-Top Signals
 	PreviewZoomSig  *ui.Signal[float64]
 	PreviewPanXSig  *ui.Signal[float32]
@@ -171,6 +212,9 @@ type StudioState struct {
 	TimelineViewWSig      *ui.Signal[float32]
 	TimelineFilterSig     *ui.Signal[string] // Live search query filtering layers
 	TimelineFilterModeSig *ui.Signal[string] // "all", "animated", "fx"
+	TimelineSnapSig       *ui.Signal[bool]   // Magnetic Snap (auto-align to playhead & clip edges)
+	TimelineRippleSig     *ui.Signal[bool]   // Ripple Edit mode (trimming shifts downstream clips)
+	TimelineSnapGuideSig  *ui.Signal[int]    // Active snapped frame (-1 = none) for vertical magnet guide line
 	CurveModeSig          *ui.Signal[bool]   // Toggle AE Graph/Curve Editor directly in Timeline!
 	CurveParamKeySig      *ui.Signal[string] // Active property key plotted in Curve Editor (e.g. "scale", "pos_x")
 	WorkStartSig          *ui.Signal[int]
@@ -215,7 +259,7 @@ func NewStudioStateEmpty() *StudioState {
 
 func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState {
 	eval := engine.NewEvaluator()
-	cache := engine.NewFrameCache(0) // Unlimited RAM Preview Cache by default
+	cache := engine.NewFrameCache(512) // Bounded 512 MB sliding-window RAM Preview Cache (prevents runaway RAM)
 	sup := ipc.NewSupervisor()
 	reg := plugins.NewRegistry()
 
@@ -260,7 +304,10 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		Preview2TargetSig:     ui.NewSignal(""),
 		ShowWelcomeSig:        ui.NewSignal(!autoPlay),
 		ProxyScaleSig:         ui.NewSignal(engine.ProxyFull),
-		RAMCacheMB:            0, // 0 = Unlimited
+		RAMCacheMB:            512, // 512 MB bounded sliding cache by default
+		RAMUsageMBSig:         ui.NewSignal(0),
+		SelectedLiveNodeSig:   ui.NewSignal(""),
+		LivePatchTabSig:       ui.NewSignal("live"),
 		CacheRevSig:           ui.NewSignal(0),
 		PluginRevSig:          ui.NewSignal(0),
 		MediaRevSig:           ui.NewSignal(0),
@@ -337,6 +384,9 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		TimelineViewWSig:      ui.NewSignal(float32(640)),
 		TimelineFilterSig:     ui.NewSignal(""),
 		TimelineFilterModeSig: ui.NewSignal("all"),
+		TimelineSnapSig:       ui.NewSignal(true),
+		TimelineRippleSig:     ui.NewSignal(false),
+		TimelineSnapGuideSig:  ui.NewSignal(-1),
 		CurveModeSig:          ui.NewSignal(false),
 		CurveParamKeySig:      ui.NewSignal("scale"),
 		WorkStartSig:          ui.NewSignal(0),
@@ -371,6 +421,13 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 		}
 		return w.RenderFrame(width, height, timeSec, fps, pset, src, dst)
 	}
+	eval.RenderWebSource = func(clipID, manifestPath string, width, height, frame int, timeSec float64, params map[string]param.Value, dst []byte) error {
+		w, err := s.ensureWebWorker(clipID, manifestPath)
+		if err != nil {
+			return err
+		}
+		return w.RenderFrame(width, height, frame, timeSec, params, dst)
+	}
 
 	proj.EnsureComps()
 	s.Audio = audio.NewPlayer(engine.AudioSampleRate, func(startSample int64, numFrames int, out []int16, masterGain float64) (bool, float32, float32) {
@@ -379,8 +436,12 @@ func newStudioStateFromProject(proj *engine.Project, autoPlay bool) *StudioState
 	s.LoadWorkspacePresets()
 	s.ActiveCompSig.Set(proj.ActiveCompID)
 	s.renderReqFrame.Store(-1)
+	s.initLiveGraph()
+	s.initLiveRuntime()
+	s.initProjectionMapping()
 	s.RenderPreviewFrame()
 	s.ScanGlobalOFXAsync()
+	s.ScanEffectCraftAsync()
 	return s
 }
 
@@ -425,22 +486,28 @@ func (s *StudioState) StartBackgroundCacher() {
 		}
 	}()
 
-	// Background RAM Preview lookahead pre-cacher (fills green AE RAM bar smoothly!).
+	// Background RAM Preview sliding-window pre-cacher:
+	// Only caches a compact lookahead window (+48 frames ahead of playhead) and automatically
+	// trims distant frames so RAM never balloons across long timelines!
 	go func() {
-		ticker := time.NewTicker(12 * time.Millisecond)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		ramTicker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
+		defer ramTicker.Stop()
 		var bgState engine.SceneState
-		cursor := 0
 		cachedSinceNotify := 0
 		for {
 			select {
 			case <-s.bgStopCh:
 				return
+			case <-ramTicker.C:
+				s.refreshRAMUsage()
 			case <-ticker.C:
 				// Yield while user is actively dragging a gizmo/slider or an on-demand render is waiting.
 				if s.interactiveDragging.Load() || s.renderReqFrame.Load() >= 0 {
 					continue
 				}
+				// Only pre-cache actively when playing, or keep a modest ±24 frame local cushion when paused.
 				ws := s.WorkStartSig.Peek()
 				we := s.WorkEndSig.Peek()
 				if we <= ws {
@@ -450,20 +517,32 @@ func (s *StudioState) StartBackgroundCacher() {
 				if we <= ws {
 					continue
 				}
-				if cursor < ws || cursor >= we {
-					cursor = ws
-				}
 				proxy := s.ProxyScaleSig.Peek()
 				gen := s.Cache.Generation()
-
-				// Scan for next uncached frame in Work Area (prioritizing ahead of playhead).
-				target := -1
 				curPlay := s.FrameSig.Peek()
+
+				// Trim frames farther than 75 frames from playhead automatically to keep RAM lean!
+				if evicted := s.Cache.TrimWindow(curPlay, 75, proxy); evicted > 0 {
+					cachedSinceNotify += evicted
+				}
+
+				lookahead := 24
+				if s.PlayingSig.Peek() {
+					lookahead = 48
+				}
 				span := we - ws
-				for off := 0; off < span; off++ {
-					cand := ws + ((curPlay - ws + off) % span)
-					if cand < ws {
-						cand = ws
+				if lookahead > span {
+					lookahead = span
+				}
+
+				target := -1
+				for off := 0; off < lookahead; off++ {
+					cand := curPlay + off
+					if cand >= we {
+						cand = ws + (cand - we)
+					}
+					if cand < ws || cand >= we {
+						continue
 					}
 					if !s.Cache.Has(cand, proxy, gen) {
 						target = cand
@@ -471,7 +550,7 @@ func (s *StudioState) StartBackgroundCacher() {
 					}
 				}
 				if target < 0 {
-					continue // Entire Work Area cached in RAM!
+					continue
 				}
 
 				pw, ph := s.proxyDims(proxy)
@@ -480,7 +559,6 @@ func (s *StudioState) StartBackgroundCacher() {
 				s.Evaluator.RenderInto(&bgState, fb)
 				s.Cache.Put(target, proxy, gen, pw, ph, fb.Pixels)
 				s.Evaluator.Pool.Release(fb)
-				cursor = target + 1
 				cachedSinceNotify++
 
 				if cachedSinceNotify >= 6 && s.Manager != nil {
@@ -529,19 +607,78 @@ func (s *StudioState) SetProxyScale(p engine.ProxyScale) {
 }
 
 // PurgeRAMCache clears all cached preview frames and triggers fresh caching.
+func (s *StudioState) refreshRAMUsage() int {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	mb := int(ms.HeapInuse / (1024 * 1024))
+	if s.RAMUsageMBSig != nil && s.RAMUsageMBSig.Peek() != mb {
+		if s.Manager != nil {
+			s.Manager.RunOnMainAsync(func() {
+				s.RAMUsageMBSig.Set(mb)
+			})
+		} else {
+			s.RAMUsageMBSig.Set(mb)
+		}
+	}
+	return mb
+}
+
+// PurgeRAMCache releases RAM Preview Cache, decoded Video Frame Cache, and pooled buffers,
+// and returns reclaimed memory immediately back to Windows via debug.FreeOSMemory().
 func (s *StudioState) PurgeRAMCache() {
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
 	s.Cache.Invalidate()
+	engine.ClearVideoCache()
+	if s.Evaluator != nil && s.Evaluator.Pool != nil {
+		s.Evaluator.Pool.Reset()
+	}
+	runtime.GC()
+	debug.FreeOSMemory()
+
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	nowMB := int(after.HeapInuse / (1024 * 1024))
+	freedMB := 0
+	if before.HeapInuse > after.HeapInuse {
+		freedMB = int((before.HeapInuse - after.HeapInuse) / (1024 * 1024))
+	}
+	if s.RAMUsageMBSig != nil {
+		s.RAMUsageMBSig.Set(nowMB)
+	}
 	s.CacheRevSig.Update(func(v int) int { return v + 1 })
-	s.StatusSig.Set("RAM preview cache purged")
+	s.StatusSig.Set(fmt.Sprintf("Freed %d MB RAM (current %d MB)", freedMB, nowMB))
 	s.RenderPreviewFrame()
 }
 
-// RescanPlugins refreshes plugins/ and scripts/ folders live.
+// RescanPlugins refreshes plugins/ and scripts/ folders live while preserving
+// discovered EffectCraft CC effects and system OpenFX plugins.
 func (s *StudioState) RescanPlugins() int {
-	items := s.Plugins.Scan()
+	s.Plugins.Scan()
+	s.mergeDiscoveredPluginsLocked()
 	s.PluginRevSig.Update(func(v int) int { return v + 1 })
-	s.StatusSig.Set(fmt.Sprintf("Scanned extensions: %d found", len(items)))
-	return len(items)
+	s.StatusSig.Set(fmt.Sprintf("Scanned extensions: %d found", len(s.Plugins.Items)))
+	return len(s.Plugins.Items)
+}
+
+func (s *StudioState) mergeDiscoveredPluginsLocked() {
+	seen := make(map[string]bool, len(s.Plugins.Items)+len(s.ecEffects)+len(s.ofxEffects))
+	for _, it := range s.Plugins.Items {
+		seen[it.ID] = true
+	}
+	for _, it := range s.ofxEffects {
+		if !seen[it.ID] {
+			s.Plugins.Items = append(s.Plugins.Items, it)
+			seen[it.ID] = true
+		}
+	}
+	for _, it := range s.ecEffects {
+		if !seen[it.ID] {
+			s.Plugins.Items = append(s.Plugins.Items, it)
+			seen[it.ID] = true
+		}
+	}
 }
 
 // ApplyExtension stacks a discovered plugin onto the selected layer (or spawns a layer if none selected).
@@ -994,6 +1131,7 @@ func (s *StudioState) presentCachedFrame(frame int) bool {
 	}
 	copy(s.previewRGBA.Pix, px)
 	s.previewBitmap.Update(s.previewRGBA)
+	s.RefreshProjectionOutput()
 	return true
 }
 
@@ -1027,6 +1165,7 @@ func (s *StudioState) RenderPreviewFrame() {
 	s.Evaluator.RenderInto(&s.evalState, fb)
 	s.Cache.Put(frame, proxy, gen, pw, ph, fb.Pixels)
 	s.previewBitmap.Update(s.previewRGBA)
+	s.RefreshProjectionOutput()
 }
 
 // RenderFrameToPNG deterministically renders any frame to a PNG file (for File menu, CLI, and MCP!).
@@ -1113,6 +1252,7 @@ func (s *StudioState) RenderInteractiveDraftFrame() {
 	}
 	s.Evaluator.RenderInto(&s.evalState, fb)
 	s.previewBitmap.Update(s.previewRGBA)
+	s.RefreshProjectionOutput()
 }
 
 // ToggleNodeKeyframe adds or removes a keyframe on ANY Patch Operator Node parameter!
@@ -1318,16 +1458,37 @@ func (s *StudioState) StepFrame(delta int) {
 // TogglePlay toggles live 60fps playback (with synchronized real-time Windows audio!).
 func (s *StudioState) TogglePlay() {
 	s.PlaybackRateSig.Set(1.0)
-	s.PlayingSig.Update(func(v bool) bool { return !v })
+	next := !s.PlayingSig.Peek()
+	s.PlayingSig.Set(next)
 	s.lastTick = time.Now()
 	s.frameAccum = 0
 	s.SyncAudioPlayback()
+	// Automatic post-playback RAM release: trim stale frames & return unused heap to OS!
+	if !next {
+		curF := s.FrameSig.Peek()
+		proxy := s.ProxyScaleSig.Peek()
+		go func() {
+			s.Cache.TrimWindow(curF, 16, proxy)
+			engine.TrimVideoCache(64)
+			runtime.GC()
+			debug.FreeOSMemory()
+			s.refreshRAMUsage()
+			if s.Manager != nil {
+				s.Manager.RunOnMainAsync(func() {
+					s.CacheRevSig.Update(func(v int) int { return v + 1 })
+				})
+			}
+		}()
+	}
 }
 
 // SelectClip selects a clip and synchronizes its linked DAG node.
 func (s *StudioState) SelectClip(clipID string) {
 	prevClip := s.SelectedClipSig.Peek()
 	s.InspectNodeOnlySig.Set("")
+	if s.SelectedLiveNodeSig != nil {
+		s.SelectedLiveNodeSig.Set("")
+	}
 	s.SelectedClipSig.Set(clipID)
 	if clipID != prevClip && s.SelectedMaskID != nil {
 		s.SelectedMaskID.Set("")
@@ -2016,6 +2177,7 @@ func (s *StudioState) LoadProject(proj *engine.Project) {
 		return
 	}
 	s.Project = proj
+	s.resetLiveGraphForProject()
 	s.WorkStartSig.Set(0)
 	s.WorkEndSig.Set(proj.DurationFrames)
 	s.ExpandedLayers = map[int]bool{}

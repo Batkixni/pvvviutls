@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/Batkixni/pvvviutls/stargazers"><img src="https://shieldcn.dev/github/stars/Batkixni/pvvviutls.svg?variant=secondary" alt="GitHub Stars" /></a>
-  <img src="https://shieldcn.dev/badge/Version-alpha0.1-60CDFF.svg" alt="alpha0.1" />
+  <img src="https://shieldcn.dev/badge/Version-alpha0.2-60CDFF.svg" alt="alpha0.2" />
   <img src="https://shieldcn.dev/badge/Go-1.24+_Zero--CGO-00ADD8.svg" alt="Go 1.24+ Zero-CGO" />
   <img src="https://shieldcn.dev/badge/UI-MyGo_Fluent_2-60CDFF.svg" alt="MyGo Native UI" />
   <img src="https://shieldcn.dev/badge/Platform-Windows_11_x64-3F3F46.svg" alt="Windows 11 x64" />
@@ -22,8 +22,8 @@
 </p>
 
 <p align="center">
-  <strong>Go + MyGo 製・100% ネイティブのモーショングラフィックス合成、タイムライン＆ライブノードスタジオ。</strong><br/>
-  Zero Electron・Zero CGO・テレメトリなし。外部プロセス隔離による `.aex` / OpenFX プラグイン対応。
+  <strong>Go + MyGo 製・Zero-CGO ネイティブ Windows 11 モーショングラフィックス、ライブノード、配信＆プロジェクションマッピングスタジオ。</strong><br/>
+  Zero Electron・Zero CGO・テレメトリなし。`.aex` / OpenFX / 286種 CC エフェクト / Web Source / Lua / AviUtl2 を外部プロセス隔離で安全実行。
 </p>
 
 <p align="center">
@@ -32,19 +32,20 @@
 
 ---
 
-## 主な特徴
+## `alpha0.2` の主な新機能
 
-- **100% ネイティブ性能（Zero-CGO）**：Go + [MyGo](https://github.com/egoist/mygo) による Windows 11 Fluent 2 / Mica ネイティブ UI。マルチウィンドウとカスタム可能なシングルウィンドウを自在に切替可能。
-- **無制限マルチプレビュー＆直接操作**：複数のコンポジションや素材を独立ウィンドウで同時プレビュー。マウスホイール拡大縮小、中ボタンドラッグ移動、移動／拡縮／回転／3D ギズモに対応。
-- **スタック可能なエフェクト・調整レイヤー・マスク**：内蔵エフェクトおよび `.aex` / システム **OpenFX（`.ofx.bundle`）** をレイヤーや調整レイヤーへドラッグ＆ドロップで複数適用可能。`Rect` / `Ellipse` / `Path` マスクもキーフレーム対応。
-- **フル JavaScript エクスプレッション（`goja`）**：`wiggle`、`loopOut`/`loopIn`、`linear`/`ease`、`posterizeTime`、`thisComp`、`thisLayer`、`effect(name)(param)` 等を完全サポート。
-- **自動保存（Atomic Auto-Save）＆内蔵 CLI / MCP**：初回 `.pvv` 保存以降は全操作を自動で安全に保存。`127.0.0.1:47821` の RPC / MCP で AI エージェントから直接制御可能。
+- **Studio / Live デュアルモード＆独立 Mode Bar**：Pull 型タイムライン編集（`Studio`）と 60Hz Push 型ライブ演出（`Live`）を独立パネルから即座に切替可能。`MasterClock`、Tap Tempo、`ms / 16.6ms` フレーム予算 HUD を搭載。
+- **統合 Live Graph＆コンポジション公開（`Expose to Live`）**：任意レイヤーのプロパティや `media` を公開し、同一コンポジションを複数インスタンス化して個別 Override 可能。Ping-Pong **`Feedback`**、**`HLSL / ISF Shader`** ホットリロード（`shaders/`）、**`Spout2`** 透過入出力、**`Audio FFT`**、**`LFO`**、**`OSC / MIDI`**、**`Data Feed`**、`.pvv-rig` パッケージングに対応。
+- **インタラクティブ・プロジェクションマッピング**：専用 **`Projection Mapping`** エディタ（`Input Selection` クロップ + `Output Transform` 4点ホモグラフィ + 4辺ソフトエッジブレンド + テストカード＆グリッド）と **Per-Monitor DPI Aware** フルスクリーン出力（投影面上で直接4角ドラッグ調整可能）。
+- **286種オープンソース CC エフェクト（`ec-helper.exe`）、Web Source（`pvv-web.json`）、PSD/SVG ホットリロード**：透明背景 HTML/Canvas/Three.js の決定論的オフライン書き出し、PSD クリッピングマスク＆外部保存ホットリロード、Lua (`lua-helper.exe`)・AviUtl2 (`aviutl2-helper.exe`) ワーカーに対応。
+- **タイムライン編集強化＆メモリ／GPU 最適化**：**Ripple Cut (`Q` / `W`)**、**Ripple Delete (`Shift+Del`)**、**マグネット吸着 (`Snap` / `Alt+S`)**、クリップ端リサイズカーソル（`↔`）、GPU ハードウェアデコード／H.264 エンコード、停止時自動 RAM 解放＆ワンクリック **`RAM · Free`**。
+- **配信ミドルウェア＆モバイル Web リモコン**：`In / Loop / Out` Cue、OBS WebSocket v5 連携、`http://<IP>:47821/control` からスマホ／タブレットでリアルタイム操作可能。
 
 ---
 
 ## ダウンロード
 
-**[GitHub Releases](https://github.com/Batkixni/pvvviutls/releases)** から **`PVVVIUTLS-alpha0.1-windows-amd64.zip`** を取得し、`ffmpeg` / `ffprobe` が `PATH` にある環境で **`pvvviutls.exe`** を起動してください。
+**[GitHub Releases](https://github.com/Batkixni/pvvviutls/releases)** から **`PVVVIUTLS-alpha0.2-windows-amd64.zip`** を取得し、`ffmpeg` / `ffprobe` が `PATH` にある環境で **`pvvviutls.exe`** を起動してください。
 
 ## ソースからビルド
 
@@ -56,6 +57,9 @@ go test ./...
 go build -ldflags="-H windowsgui" -o pvvviutls.exe ./cmd/avvvi
 go build -o pvvviutls-cli.exe ./cmd/avvvi-cli
 go build -o pvvviutls-mcp.exe ./cmd/avvvi-mcp
+go build -o bin/web-helper.exe ./cmd/web-helper
+go build -o bin/lua-helper.exe ./cmd/lua-helper
+go build -o bin/aviutl2-helper.exe ./cmd/aviutl2-helper
 ```
 
 ## ライセンス

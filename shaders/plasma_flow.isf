@@ -1,0 +1,19 @@
+/*{
+  "DESCRIPTION": "Interactive Shader Format plasma flow generator",
+  "CREDIT": "PVVVIUTLS Built-in ISF",
+  "CATEGORIES": ["Generator", "ISF"],
+  "INPUTS": [
+    { "NAME": "inputImage", "TYPE": "image" },
+    { "NAME": "speed", "LABEL": "Speed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 5.0 },
+    { "NAME": "scale", "LABEL": "Scale", "TYPE": "float", "DEFAULT": 4.0, "MIN": 1.0, "MAX": 20.0 },
+    { "NAME": "mixAmount", "LABEL": "Mix", "TYPE": "float", "DEFAULT": 0.5, "MIN": 0.0, "MAX": 1.0 },
+    { "NAME": "tint", "LABEL": "Tint", "TYPE": "color", "DEFAULT": [0.38, 0.80, 1.0, 1.0] }
+  ]
+}*/
+void main() {
+  vec2 uv = isf_FragNormCoord;
+  float v = sin(uv.x * scale + TIME * speed) + cos(uv.y * scale - TIME * speed);
+  vec4 src = IMG_THIS_PIXEL(inputImage);
+  vec3 col = tint.rgb * (0.5 + 0.5 * sin(v));
+  gl_FragColor = vec4(mix(src.rgb, col, mixAmount), max(src.a, mixAmount));
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"avvvi/internal/engine"
+	"avvvi/internal/graph"
 	"avvvi/internal/ui/components"
 	"avvvi/internal/ui/theme"
 )
@@ -172,6 +173,15 @@ func renderMediaBinBody(st *StudioState) {
 							s.Hover(s.Background(theme.ColorSubtleHover)),
 						).PopoverMenu(func(m *ui.Menu) {
 							m.Item("Open in Timeline").OnClick(func() { st.SelectComp(c.ID) })
+							m.Item("Add to Live Graph").OnClick(func() {
+								if nd, err := st.AddLiveBridgeNode(graph.KindCompTOP, c.Name, c.ID); err == nil {
+									st.SelectLiveNode(nd.ID)
+									if st.Manager != nil {
+										st.Manager.SetVisible(WinPatch, true)
+									}
+									st.RenderLiveGraphNow()
+								}
+							})
 							m.Item("Composition Settings").OnClick(func() { st.OpenCompSettingsDialog(c.ID, false) })
 							m.Item("Open in New Preview").OnClick(func() {
 								if st.Manager != nil {
@@ -201,11 +211,22 @@ func renderMediaBinBody(st *StudioState) {
 									)
 								})
 							})
-							if !isAct {
-								components.FluentCommandButton(nil, "+ Nest", components.ButtonSubtle, func() {
-									st.AddCompToTimeline(c.ID)
+							ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
+								components.FluentCommandButton(nil, "+ Graph", components.ButtonSubtle, func() {
+									if nd, err := st.AddLiveBridgeNode(graph.KindCompTOP, c.Name, c.ID); err == nil {
+										st.SelectLiveNode(nd.ID)
+										if st.Manager != nil {
+											st.Manager.SetVisible(WinPatch, true)
+										}
+										st.RenderLiveGraphNow()
+									}
 								})
-							}
+								if !isAct {
+									components.FluentCommandButton(nil, "+ Nest", components.ButtonSubtle, func() {
+										st.AddCompToTimeline(c.ID)
+									})
+								}
+							})
 						})
 					}
 

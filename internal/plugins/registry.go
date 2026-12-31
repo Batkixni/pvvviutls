@@ -14,6 +14,7 @@ type ExtensionKind string
 const (
 	ExtAEX    ExtensionKind = "aex"     // After Effects .aex / .plugin (out-of-process aex-helper)
 	ExtOFX    ExtensionKind = "ofx"     // OpenFX .ofx (out-of-process ofx-helper)
+	ExtEC     ExtensionKind = "ec"      // Built-in Rust CC effects library (out-of-process ec-helper)
 	ExtAUF2   ExtensionKind = "auf2"    // AviUtl2 .auf2 / .aui2 / .auo2 (out-of-process aviutl2-helper)
 	ExtScript ExtensionKind = "script"  // AviUtl / AviUtl2 Lua script (.anm2 / .anm / .obj2 / .lua)
 	ExtCustom ExtensionKind = "pvvfx"   // PVVVIUTLS declarative custom operator (.pvvfx.json)

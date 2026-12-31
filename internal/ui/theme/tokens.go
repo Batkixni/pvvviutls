@@ -73,17 +73,17 @@ var (
 	ColorNodeCardSurface  = s.Hex("#28282B")         // Blender-inspired matte dark node body
 
 	// Blender-Inspired Node Category Header Colors (muted studio saturation)
-	ColorNodeHdrGenerator = s.Hex("#6E323A") // Input / Generator (Crimson)
+	ColorNodeHdrGenerator = s.Hex("#3A4B63") // Input / Generator (Steel Blue)
 	ColorNodeHdrTransform = s.Hex("#473C73") // Transform / Vector (Indigo)
-	ColorNodeHdrComposite = s.Hex("#735C2B") // Color / Blend / Composite (Ochre)
+	ColorNodeHdrComposite = s.Hex("#2B4F78") // Color / Blend / Composite (Unified Accent Slate)
 	ColorNodeHdrShader    = s.Hex("#2A6254") // Shader / Effect (Teal)
 	ColorNodeHdrPlugin    = s.Hex("#2B4F78") // External Plugin Worker (Cobalt)
-	ColorNodeHdrOutput    = s.Hex("#5A2D32") // Master Output (Dark Maroon)
+	ColorNodeHdrOutput    = s.Hex("#364152") // Master Output (Dark Slate)
 
-	// Blender-Inspired Typed Socket Colors
-	ColorSocketRGBA   = s.Hex("#D4C23B") // Image / RGBA (Yellow)
-	ColorSocketFloat  = s.Hex("#A1A1A6") // Scalar Float (Silver-Gray)
-	ColorSocketVector = s.Hex("#6D6DD6") // Vector / Coord (Violet-Blue)
+	// Unified Studio Accent Socket Colors (no yellow anywhere)
+	ColorSocketRGBA   = s.Hex("#60CDFF") // Image / Mask / Primary Accent (Unified Ice Blue)
+	ColorSocketFloat  = s.Hex("#A1A1A6") // Signal / Scalar Float (Silver-Gray)
+	ColorSocketVector = s.Hex("#8B9CF4") // Vector / Coord (Soft Periwinkle)
 
 	// After Effects-Inspired Muted Layer Label Colors
 	AELabelColors = []s.Color{

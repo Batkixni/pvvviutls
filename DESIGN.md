@@ -23,9 +23,9 @@ PVVVIUTLS adopts **Windows 11 Fluent Design System** tailored for high-density m
 | `ColorInputActive` | `#1A1D24` | Active scrub / text-edit / expression surface |
 | `ColorAccent` | `#60CDFF` | Primary action, active Stopwatch, Playhead, selection gizmos |
 | `ColorDanger` | `#F87171` | Active expression `fx` indicator, isolated worker fault badge |
-| `ColorSocketRGBA` | `#F5C451` | Raster `Image` socket & Mask accent |
-| `ColorSocketVector` | `#A88BFA` | Parametric `Vector` socket & pure Node Timeline bars |
-| `ColorSocketFloat` | `#9CA3AF` | Live `Signal` float socket |
+| `ColorSocketRGBA` | `#60CDFF` | Unified `Image` socket & Mask accent (matches `ColorAccent`) |
+| `ColorSocketVector` | `#8B9CF4` | Parametric `Vector` socket & pure Node Timeline bars |
+| `ColorSocketFloat` | `#A1A1A6` | Live `Signal` float socket |
 
 ---
 

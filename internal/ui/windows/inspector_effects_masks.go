@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"avvvi/internal/engine"
+	"avvvi/internal/param"
 	"avvvi/internal/ui/components"
 	"avvvi/internal/ui/theme"
 )
@@ -53,6 +54,12 @@ func renderClipEffectsSection(st *StudioState, clip *engine.Clip) {
 				m.Item("Wave Displace").OnClick(func() { st.AddBuiltinEffectToClip(clip.ID, "displace", "Wave Displace") })
 				m.Item("Pixelate").OnClick(func() { st.AddBuiltinEffectToClip(clip.ID, "pixelate", "Pixelate") })
 				m.Item("Chromatic Aberration").OnClick(func() { st.AddBuiltinEffectToClip(clip.ID, "chromatic", "Chromatic Aberration") })
+				m.Separator()
+				spLabel := "Attach Sub-Patch Effect"
+				if clip.SubPatch != nil {
+					spLabel = "Remove Sub-Patch Effect"
+				}
+				m.Item(spLabel).OnClick(func() { st.AddSubPatchToClip(clip.ID) })
 				if len(st.Plugins.Items) > 0 {
 					m.Separator()
 					for _, ext := range st.Plugins.Items {
@@ -83,6 +90,75 @@ func renderClipEffectsSection(st *StudioState, clip *engine.Clip) {
 				ui.Text("Add Effect").Style(s.FontSize(theme.TextXS), s.TextColor(theme.ColorTextPrimary), s.NoWrap(true))
 			})
 		})
+
+		// Expose to Live quick-bind panel (Unified ParamSchema + Media TOP pin auto-generation)
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(6, 8), s.Radius(theme.RadiusXS),
+			s.Background(theme.ColorPanelElevated), s.BorderWidth(theme.BorderHairline),
+			s.BorderColor(theme.ColorBorder), s.Gap(theme.Space1),
+		).Children(func() {
+			ui.Text("Expose to Live").Style(s.FontSize(10), s.FontWeight(theme.WeightSemi), s.TextColor(theme.ColorAccent), s.NoWrap(true))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space1), s.Wrap(true)).Children(func() {
+				expBtn := func(label, propKey string, kind param.Kind) {
+					exposed := st.IsClipPropExposed(clip.ID, propKey)
+					ui.ButtonBase().Style(
+						s.Height(20), s.PaddingX(6), s.Radius(theme.RadiusXS),
+						s.Background(func() s.Color {
+							if exposed {
+								return theme.ColorAccentMuted
+							}
+							return theme.ColorControl
+						}),
+						s.BorderWidth(theme.BorderHairline),
+						s.BorderColor(func() s.Color {
+							if exposed {
+								return theme.ColorAccent
+							}
+							return theme.ColorBorder
+						}),
+						s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(theme.ColorControlHover)),
+					).OnClick(func() {
+						st.ToggleExposeClipPropToLive(clip.ID, propKey, clip.Name+" "+label, kind)
+					}).Children(func() {
+						ui.Text(label).Style(s.FontSize(10), s.TextColor(func() s.Color {
+							if exposed {
+								return theme.ColorAccent
+							}
+							return theme.ColorTextSecondary
+						}), s.NoWrap(true))
+					})
+				}
+				if clip.Kind == engine.ClipKindText {
+					expBtn("Text", "text", param.KindString)
+				}
+				expBtn("Color", "color", param.KindColor)
+				expBtn("Image Input", "media", param.KindMedia)
+				expBtn("Pos X", "pos_x", param.KindFloat)
+				expBtn("Pos Y", "pos_y", param.KindFloat)
+				expBtn("Scale", "scale", param.KindFloat)
+				expBtn("Rotation", "rotation", param.KindFloat)
+				expBtn("Opacity", "opacity", param.KindFloat)
+				expBtn("Trigger", "trigger", param.KindTrigger)
+			})
+		})
+
+		if clip.SubPatch != nil {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(26), s.PaddingX(theme.Space2),
+				s.Background(theme.ColorPanelElevated), s.BorderWidth(theme.BorderHairline),
+				s.BorderColor(theme.ColorSocketVector.Alpha(0.5)), s.Radius(theme.RadiusXS),
+				s.Align(s.Center), s.Justify(s.SpaceBetween),
+			).Children(func() {
+				ui.Text(fmt.Sprintf("Sub-Patch · %d nodes", len(clip.SubPatch.Nodes))).Style(
+					s.FontSize(theme.TextXS), s.FontWeight(theme.WeightSemi), s.TextColor(theme.ColorSocketVector),
+				)
+				ui.ButtonBase().Style(s.Height(20), s.PaddingX(6), s.Radius(theme.RadiusXS), s.Cursor(s.CursorPointer), s.Hover(s.Background(theme.ColorControlHover))).OnClick(func() {
+					st.AddSubPatchToClip(clip.ID)
+				}).Children(func() {
+					ui.Text("Remove").Style(s.FontSize(10), s.TextColor(theme.ColorDanger))
+				})
+			})
+		}
 
 		if len(clip.Effects) == 0 {
 			ui.Text("No effects on this layer").Style(

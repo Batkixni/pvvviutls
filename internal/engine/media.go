@@ -33,7 +33,9 @@ type MediaAsset struct {
 	Height         int       `json:"height"`
 	FPS            float64   `json:"fps,omitempty"`
 	DurationFrames int       `json:"duration_frames,omitempty"`
-	Pixels         []byte    `json:"-"` // RGBA pixels for decoded still images (not written to .pvv JSON)
+	PSDSourcePath  string    `json:"psd_source_path,omitempty"` // Original .psd/.psb path for Layer ID hot-reload
+	PSDLayerID     int       `json:"psd_layer_id,omitempty"`    // Persistent Photoshop lyid / SeqID
+	Pixels         []byte    `json:"-"`                         // RGBA pixels for decoded still images (not written to .pvv JSON)
 }
 
 // LoadMediaAsset reads metadata (and decodes RGBA pixels for PNG/JPEG images or probes video streams) from disk.

@@ -1,6 +1,11 @@
 package engine
 
-import "sync"
+import (
+	"encoding/json"
+	"sync"
+
+	"avvvi/internal/param"
+)
 
 // EasingType defines how a keyframe interpolates to the next keyframe.
 type EasingType string
@@ -61,6 +66,7 @@ const (
 	BlendAdd      BlendMode = "add"
 	BlendScreen   BlendMode = "screen"
 	BlendMultiply BlendMode = "multiply"
+	BlendOverlay  BlendMode = "overlay"
 )
 
 // ClipKind classifies what a timeline clip generates or controls (AE + AviUtl semantics).
@@ -79,6 +85,7 @@ const (
 	ClipKindText       ClipKind = "text"
 	ClipKindScript     ClipKind = "script"
 	ClipKindComp       ClipKind = "comp"
+	ClipKindWeb        ClipKind = "web"
 )
 
 // TextProps holds dedicated typographic settings for Text Layers (vector TrueType glyphs).
@@ -252,8 +259,9 @@ type Clip struct {
 	PluginEffectID  string       `json:"plugin_effect_id,omitempty"`  // Effect ID (for multi-effect OFX bundles)
 	PluginHelper    string       `json:"plugin_helper,omitempty"`     // "aex-helper" | "ofx-helper"
 	PluginHasDialog bool         `json:"plugin_has_dialog,omitempty"` // Whether plugin exposes native Options dialog
-	CompID          string       `json:"comp_id,omitempty"`           // Nested Composition ID for ClipKindComp (Pre-Comp)
-	Is3D            bool         `json:"is_3d,omitempty"`             // Independent per-layer 2.5D/3D mode toggle
+	CompID           string            `json:"comp_id,omitempty"`           // Nested Composition ID for ClipKindComp (Pre-Comp)
+	TrackMatteClipID string            `json:"track_matte_clip_id,omitempty"` // Alpha Track Matte base clip (e.g. PSD Clipping Mask)
+	Is3D             bool              `json:"is_3d,omitempty"`             // Independent per-layer 2.5D/3D mode toggle
 	MotionBlur      bool         `json:"motion_blur,omitempty"`       // Per-layer motion blur toggle
 	AnchorX         float64      `json:"anchor_x,omitempty"`          // Normalized pivot X (-0.5..+0.5)
 	AnchorY         float64      `json:"anchor_y,omitempty"`          // Normalized pivot Y (-0.5..+0.5)
@@ -262,6 +270,9 @@ type Clip struct {
 	Shape           *ShapeProps
 	Effects         []ClipEffect `json:"effects,omitempty"` // Stackable layer effects
 	Masks           []LayerMask  `json:"masks,omitempty"`   // Stackable layer masks
+	SubPatch        *NodeGraph        `json:"sub_patch,omitempty"`         // Optional Studio per-layer local node sub-patch
+	WebManifestPath string            `json:"web_manifest_path,omitempty"` // Folder or pvv-web.json path for ClipKindWeb
+	WebStrings      map[string]string `json:"web_strings,omitempty"`       // Non-numeric string/color/media params for ClipKindWeb
 	Params          []ParamSpec
 	Enabled         bool
 	Midpoints       []int
@@ -302,6 +313,52 @@ func (c *Clip) EnsureParam(key, label, unit string, val, def, minV, maxV, step f
 	return &c.Params[len(c.Params)-1]
 }
 
+// AddMidpoint splits this Clip at localFrame (AviUtl Midpoint semantics) and records a
+// segment keyframe on every existing parameter so each segment can carry an independent easing curve.
+func (c *Clip) AddMidpoint(localFrame int) bool {
+	if c == nil || localFrame <= 0 || localFrame >= c.Duration {
+		return false
+	}
+	for _, m := range c.Midpoints {
+		if m == localFrame {
+			return false
+		}
+	}
+	c.Midpoints = append(c.Midpoints, localFrame)
+	// Sort midpoints ascending
+	for i := len(c.Midpoints) - 1; i > 0 && c.Midpoints[i] < c.Midpoints[i-1]; i-- {
+		c.Midpoints[i], c.Midpoints[i-1] = c.Midpoints[i-1], c.Midpoints[i]
+	}
+	// Stamp interpolated segment keyframe on every animated or transform parameter
+	for pi := range c.Params {
+		pr := &c.Params[pi]
+		has := false
+		for _, kf := range pr.Keyframes {
+			if kf.Frame == localFrame {
+				has = true
+				break
+			}
+		}
+		if has {
+			continue
+		}
+		val := EvalParam(pr, localFrame)
+		if len(pr.Keyframes) == 0 && (pr.Key == "pos_x" || pr.Key == "pos_y" || pr.Key == "scale" || pr.Key == "rotation" || pr.Key == "opacity") {
+			pr.Keyframes = append(pr.Keyframes,
+				Keyframe{Frame: 0, Value: pr.Value, Easing: EasingEaseInOut},
+				Keyframe{Frame: localFrame, Value: val, Easing: EasingEaseInOut},
+				Keyframe{Frame: max(1, c.Duration-1), Value: pr.Value, Easing: EasingLinear},
+			)
+		} else if len(pr.Keyframes) > 0 {
+			pr.Keyframes = append(pr.Keyframes, Keyframe{Frame: localFrame, Value: val, Easing: EasingEaseInOut})
+			for i := len(pr.Keyframes) - 1; i > 0 && pr.Keyframes[i].Frame < pr.Keyframes[i-1].Frame; i-- {
+				pr.Keyframes[i], pr.Keyframes[i-1] = pr.Keyframes[i-1], pr.Keyframes[i]
+			}
+		}
+	}
+	return true
+}
+
 // Layer is a single horizontal track in the Timeline.
 type Layer struct {
 	ID     string
@@ -320,7 +377,17 @@ type ProjectFolder struct {
 	Expanded bool   `json:"expanded"`
 }
 
-// Scene holds layers, clips, optics, and the associated live DAG patch graph for one Composition.
+// ExposedParam binds an internal layer property of a Composition to the unified
+// ParamSchema so Live CompTOP instances, Web Control Surface, and MCP can override
+// it per-instance (and `media` bindings automatically create TOP image input pins).
+type ExposedParam struct {
+	ID         string           `json:"id"`
+	ClipID     string           `json:"clip_id"`
+	PropKey    string           `json:"prop_key"` // "text" | "color" | "media" | "pos_x" | "pos_y" | "scale" | "rotation" | "opacity" | "trigger" | effect param key
+	Descriptor param.Descriptor `json:"descriptor"`
+}
+
+// Scene holds layers, clips, optics, exposed Live parameters, and the associated live DAG patch graph for one Composition.
 type Scene struct {
 	ID                string  `json:"id"`
 	Name              string  `json:"name"`
@@ -335,6 +402,7 @@ type Scene struct {
 	SlowShutterFPS    float64 `json:"slow_shutter_fps,omitempty"`
 	Layers            []Layer
 	Clips             []*Clip
+	ExposedParams     []ExposedParam `json:"exposed_params,omitempty"`
 	Graph             *NodeGraph
 }
 
@@ -365,6 +433,7 @@ type Project struct {
 	Folders           []ProjectFolder `json:"folders,omitempty"`
 	Notes             []ProjectNote   `json:"notes,omitempty"`
 	Media             []*MediaAsset
+	ProjectionMapping json.RawMessage `json:"projection_mapping,omitempty"` // Persisted Arena/TD WarpSlices JSON
 }
 
 // RLock acquires a read lock on the project.
@@ -465,6 +534,9 @@ type EvaluatedClip struct {
 	PluginParams    []EvaluatedPluginParam
 	Effects         []EvaluatedClipEffect
 	Masks           []EvaluatedMask
+	SubPatchFX      []EvaluatedNodeFX
+	WebManifestPath string
+	WebParams       map[string]param.Value
 	CompID          string
 	Is3D            bool
 	MotionBlur      bool

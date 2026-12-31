@@ -16,6 +16,7 @@ plugins/*.auf2
 *.aex
 *.ofx
 *.pvv
+!internal/engine/testdata/*.pvv
 *.mp4
 *.mov
 *.mkv

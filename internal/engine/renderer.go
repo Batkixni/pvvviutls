@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"avvvi/internal/param"
 )
 
 // parallelRows splits scanline loops across CPU cores when the frame is large enough
@@ -108,15 +110,26 @@ func (fp *FramePool) Release(fb *FrameBuffer) {
 	fp.getPool(fb.Width, fb.Height).Put(fb)
 }
 
-// PluginRenderFunc executes an out-of-process .aex/.ofx effect on an RGBA8 frame.
+// Reset drops all pooled FrameBuffers so Go GC + debug.FreeOSMemory can return RAM to Windows.
+func (fp *FramePool) Reset() {
+	fp.mu.Lock()
+	fp.pool = make(map[uint64]*sync.Pool)
+	fp.mu.Unlock()
+}
+
+// PluginRenderFunc executes an out-of-process .aex/.ofx/.ec effect on an RGBA8 frame.
 type PluginRenderFunc func(nodeID, helper, pluginPath, effectID string, width, height int, timeSec, fps float64, params []EvaluatedPluginParam, src, dst []byte) error
+
+// WebSourceRenderFunc renders a pvv-web.json Web Source offscreen into a transparent RGBA8 buffer.
+type WebSourceRenderFunc func(clipID, manifestPath string, width, height, frame int, timeSec float64, params map[string]param.Value, dst []byte) error
 
 // Evaluator evaluates the live DAG + Timeline deterministically and renders frames.
 type Evaluator struct {
-	Pool          *FramePool
-	RenderPlugin  PluginRenderFunc
-	activeProject *Project // set transiently during RenderFrame / RenderInto for nested Pre-Comp lookup
-	compDepth     int      // recursion guard for nested Pre-Comps (max 4)
+	Pool            *FramePool
+	RenderPlugin    PluginRenderFunc
+	RenderWebSource WebSourceRenderFunc
+	activeProject   *Project // set transiently during RenderFrame / RenderInto for nested Pre-Comp lookup
+	compDepth       int      // recursion guard for nested Pre-Comps (max 4)
 }
 
 // NewEvaluator creates a deterministic Evaluator with a shared FramePool.
@@ -687,6 +700,44 @@ func (e *Evaluator) EvaluateScene(p *Project, sc *Scene, frame int, dst *SceneSt
 			WorkerDead:     workerDead,
 		}
 
+		// Evaluate Web Source parameters (keyframeable numeric + string/color values)
+		if c.Kind == ClipKindWeb && c.WebManifestPath != "" {
+			ec.WebManifestPath = c.WebManifestPath
+			wp := make(map[string]param.Value, len(c.WebStrings)+len(c.Params))
+			for k, v := range c.WebStrings {
+				if strings.HasPrefix(v, "#") {
+					if col, cerr := param.ParseHexColor(v); cerr == nil {
+						wp[k] = param.Value{Kind: param.KindColor, Color: col}
+						continue
+					}
+				}
+				wp[k] = param.StringValue(v)
+			}
+			for pi := range c.Params {
+				ps := &c.Params[pi]
+				if strings.HasPrefix(ps.Key, "web_") {
+					id := strings.TrimPrefix(ps.Key, "web_")
+					v := evalClipParamEx(ps, c, sc, localFrame, fps, p, allExprLayers, selfRef, ps.Value)
+					switch param.Kind(ps.PluginType) {
+					case param.KindInt:
+						wp[id] = param.IntValue(int64(math.Round(v)))
+					case param.KindBool:
+						wp[id] = param.BoolValue(v >= 0.5)
+					case param.KindSelect:
+						idx := int(math.Round(v))
+						lbl := ""
+						if idx >= 0 && idx < len(ps.Options) {
+							lbl = ps.Options[idx]
+						}
+						wp[id] = param.SelectValue(lbl, idx)
+					default:
+						wp[id] = param.FloatValue(v)
+					}
+				}
+			}
+			ec.WebParams = wp
+		}
+
 		// Evaluate stackable layer effects (both built-in FX & .aex/.ofx plugins!)
 		for ei := range c.Effects {
 			ef := &c.Effects[ei]
@@ -731,6 +782,11 @@ func (e *Evaluator) EvaluateScene(p *Project, sc *Scene, frame int, dst *SceneSt
 				}
 			}
 			ec.Effects = append(ec.Effects, evEf)
+		}
+
+		// Evaluate Studio per-layer local Sub-Patch node graph (no forced 1:1 global graph sync!)
+		if c.SubPatch != nil && len(c.SubPatch.Nodes) > 0 {
+			ec.SubPatchFX = collectLiveNodeFX(c.SubPatch, localFrame, nil, nil)
 		}
 
 		// Evaluate stackable layer masks
@@ -972,9 +1028,9 @@ func (e *Evaluator) RenderInto(state *SceneState, fb *FrameBuffer) {
 			drawWorkerCrashedOverlay(px, w, h, state.TimeSeconds)
 			continue
 		}
-		isVisualLayer := ec.Kind == ClipKindShape || ec.Kind == ClipKindText || ec.Kind == ClipKindMedia || ec.Kind == ClipKindSolid || ec.Kind == ClipKindComp || ec.Kind == ClipKindScript
+		isVisualLayer := ec.Kind == ClipKindShape || ec.Kind == ClipKindText || ec.Kind == ClipKindMedia || ec.Kind == ClipKindSolid || ec.Kind == ClipKindComp || ec.Kind == ClipKindScript || ec.Kind == ClipKindWeb
 		needs3DPass := ec.Is3D && (math.Abs(ec.RotX) > 0.5 || math.Abs(ec.RotY) > 0.5 || ec.DOFBlur > 0.02) && isVisualLayer
-		needsIsolatedPass := isVisualLayer && (needs3DPass || len(ec.Effects) > 0 || len(ec.Masks) > 0)
+		needsIsolatedPass := isVisualLayer && (needs3DPass || len(ec.Effects) > 0 || len(ec.Masks) > 0 || len(ec.SubPatchFX) > 0)
 		if needsIsolatedPass {
 			layerFB := e.Pool.Acquire(w, h)
 			clear(layerFB.Pixels[:w*h*4])
@@ -998,6 +1054,18 @@ func (e *Evaluator) RenderInto(state *SceneState, fb *FrameBuffer) {
 					renderImageAssetLayer(layerFB.Pixels, w, h, ec)
 				} else {
 					renderProceduralMedia(layerFB.Pixels, w, h, ec, state.TimeSeconds)
+				}
+			case ClipKindWeb:
+				if ec.WebManifestPath != "" && e.RenderWebSource != nil {
+					webFB := e.Pool.Acquire(w, h)
+					if err := e.RenderWebSource(ec.ClipID, ec.WebManifestPath, w, h, ec.LocalFrame, state.TimeSeconds, ec.WebParams, webFB.Pixels[:w*h*4]); err == nil {
+						ec.AssetW = w
+						ec.AssetH = h
+						ec.AssetPixels = webFB.Pixels[:w*h*4]
+						ec.MediaFit = "contain"
+						renderImageAssetLayer(layerFB.Pixels, w, h, ec)
+					}
+					e.Pool.Release(webFB)
 				}
 			case ClipKindComp:
 				if e.activeProject != nil && e.compDepth < 4 && ec.CompID != "" {
@@ -1039,6 +1107,18 @@ func (e *Evaluator) RenderInto(state *SceneState, fb *FrameBuffer) {
 			}
 		case ClipKindText:
 			renderVectorTextLayer(px, w, h, ec, state.TimeSeconds)
+		case ClipKindWeb:
+			if ec.WebManifestPath != "" && e.RenderWebSource != nil {
+				webFB := e.Pool.Acquire(w, h)
+				if err := e.RenderWebSource(ec.ClipID, ec.WebManifestPath, w, h, ec.LocalFrame, state.TimeSeconds, ec.WebParams, webFB.Pixels[:w*h*4]); err == nil {
+					ec.AssetW = w
+					ec.AssetH = h
+					ec.AssetPixels = webFB.Pixels[:w*h*4]
+					ec.MediaFit = "contain"
+					renderImageAssetLayer(px, w, h, ec)
+				}
+				e.Pool.Release(webFB)
+			}
 		case ClipKindComp:
 			if e.activeProject != nil && e.compDepth < 4 && ec.CompID != "" {
 				e.activeProject.RLock()

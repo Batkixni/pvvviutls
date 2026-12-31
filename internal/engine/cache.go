@@ -186,6 +186,38 @@ func (fc *FrameCache) Stats() (int, float64, float64) {
 	return len(fc.entries), float64(fc.curBytes) / (1024 * 1024), float64(fc.maxBytes) / (1024 * 1024)
 }
 
+// TrimWindow evicts all cached frames farther than radius frames from centerFrame
+// (or from stale generations/proxies) so idle RAM drops automatically after playback.
+func (fc *FrameCache) TrimWindow(centerFrame, radius int, proxy ProxyScale) int {
+	if radius < 0 {
+		radius = 0
+	}
+	gen := fc.gen.Load()
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	evicted := 0
+	for elem := fc.lru.Back(); elem != nil; {
+		prev := elem.Prev()
+		ent := elem.Value.(*cacheEntry)
+		dist := ent.key.frame - centerFrame
+		if dist < 0 {
+			dist = -dist
+		}
+		if ent.key.gen != gen || ent.key.proxy != proxy || dist > radius {
+			delete(fc.entries, ent.key)
+			fc.lru.Remove(elem)
+			fc.curBytes -= ent.bytes
+			ent.pixels = nil
+			evicted++
+		}
+		elem = prev
+	}
+	if fc.curBytes < 0 {
+		fc.curBytes = 0
+	}
+	return evicted
+}
+
 // CachedFramesSnapshot returns a compact map of cached frame indices for the current (proxy, gen)
 // so Timeline can paint the After Effects green RAM cache bar cleanly without locking per frame.
 func (fc *FrameCache) CachedFramesSnapshot(proxy ProxyScale) map[int]bool {

@@ -6,10 +6,14 @@ import (
 	"github.com/egoist/mygo"
 
 	"avvvi/internal/control"
+	"avvvi/internal/live"
 	"avvvi/internal/ui/windows"
 )
 
 func main() {
+	// Lock into Per-Monitor DPI Aware v2 so Windows display scaling never crops or blurs projection outputs.
+	live.EnablePerMonitorDPIAware()
+
 	state := windows.NewStudioStateEmpty()
 	manager := windows.NewWindowManager(state)
 	rpcServer := control.NewServer(state, "")

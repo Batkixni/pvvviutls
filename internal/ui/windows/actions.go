@@ -2,6 +2,7 @@ package windows
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -541,6 +542,265 @@ func (s *StudioState) SplitClipAtPlayhead() {
 	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
 	s.StatusSig.Set(fmt.Sprintf("Cut clip at frame %d", f))
 	s.MarkDirty()
+}
+
+// resolveRippleTargetLocked returns the selected clip if playhead is inside it,
+// otherwise the topmost unlocked clip intersecting frame f.
+func (s *StudioState) resolveRippleTargetLocked(f int) *engine.Clip {
+	if s.Project == nil || s.Project.Scene == nil {
+		return nil
+	}
+	if cid := s.SelectedClipSig.Peek(); cid != "" {
+		if cl := s.Project.ClipByID(cid); cl != nil && f > cl.StartFrame+1 && f < cl.EndFrame()-1 {
+			if cl.LayerIndex >= 0 && cl.LayerIndex < len(s.Project.Scene.Layers) && !s.Project.Scene.Layers[cl.LayerIndex].Locked {
+				return cl
+			}
+		}
+	}
+	for _, cl := range s.Project.Scene.Clips {
+		if f > cl.StartFrame+1 && f < cl.EndFrame()-1 {
+			if cl.LayerIndex >= 0 && cl.LayerIndex < len(s.Project.Scene.Layers) && !s.Project.Scene.Layers[cl.LayerIndex].Locked {
+				return cl
+			}
+		}
+	}
+	return nil
+}
+
+// RippleCutLeftAtPlayhead implements `Q` (Premiere/Resolve-style Ripple Trim Previous Edit to Playhead):
+// trims from clip Start up to the playhead, removes the cut span, and pulls this clip + all subsequent
+// clips on the same layer left to close the gap seamlessly.
+func (s *StudioState) RippleCutLeftAtPlayhead() {
+	f := s.FrameSig.Peek()
+	s.Project.RLock()
+	target := s.resolveRippleTargetLocked(f)
+	if target == nil {
+		s.Project.RUnlock()
+		s.StatusSig.Set("Move playhead inside a clip to Ripple Cut Left (Q)")
+		return
+	}
+	targetID := target.ID
+	origStart := target.StartFrame
+	s.Project.RUnlock()
+
+	s.PushUndo()
+	s.Project.Lock()
+	cl := s.Project.ClipByID(targetID)
+	if cl == nil || f <= cl.StartFrame+1 || f >= cl.EndFrame()-1 {
+		s.Project.Unlock()
+		return
+	}
+	cutFrames := f - cl.StartFrame
+	layerIdx := cl.LayerIndex
+	cl.Duration -= cutFrames
+	// Shift clip keyframes left so animation stays locked to media content
+	for i := range cl.Params {
+		var kept []engine.Keyframe
+		for _, kf := range cl.Params[i].Keyframes {
+			if kf.Frame >= cutFrames {
+				nkf := kf
+				nkf.Frame -= cutFrames
+				kept = append(kept, nkf)
+			}
+		}
+		cl.Params[i].Keyframes = kept
+	}
+	// Pull all subsequent clips on the same layer left by cutFrames to close the gap!
+	for _, other := range s.Project.Scene.Clips {
+		if other.ID != cl.ID && other.LayerIndex == layerIdx && other.StartFrame >= origStart+cutFrames {
+			other.StartFrame = max(0, other.StartFrame-cutFrames)
+		}
+	}
+	s.Project.Unlock()
+
+	s.SelectClip(targetID)
+	s.SeekFrame(origStart)
+	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
+	s.StatusSig.Set(fmt.Sprintf("Ripple Cut Left: removed %d frames (Q)", cutFrames))
+	s.MarkDirty()
+}
+
+// RippleCutRightAtPlayhead implements `W` (Premiere/Resolve-style Ripple Trim Next Edit to Playhead):
+// trims from playhead to clip End, and pulls all subsequent clips on the same layer left to close the gap.
+func (s *StudioState) RippleCutRightAtPlayhead() {
+	f := s.FrameSig.Peek()
+	s.Project.RLock()
+	target := s.resolveRippleTargetLocked(f)
+	if target == nil {
+		s.Project.RUnlock()
+		s.StatusSig.Set("Move playhead inside a clip to Ripple Cut Right (W)")
+		return
+	}
+	targetID := target.ID
+	s.Project.RUnlock()
+
+	s.PushUndo()
+	s.Project.Lock()
+	cl := s.Project.ClipByID(targetID)
+	if cl == nil || f <= cl.StartFrame+1 || f >= cl.EndFrame()-1 {
+		s.Project.Unlock()
+		return
+	}
+	oldEnd := cl.EndFrame()
+	cutFrames := oldEnd - f
+	layerIdx := cl.LayerIndex
+	cl.Duration = f - cl.StartFrame
+	for i := range cl.Params {
+		var kept []engine.Keyframe
+		for _, kf := range cl.Params[i].Keyframes {
+			if kf.Frame <= cl.Duration {
+				kept = append(kept, kf)
+			}
+		}
+		cl.Params[i].Keyframes = kept
+	}
+	for _, other := range s.Project.Scene.Clips {
+		if other.ID != cl.ID && other.LayerIndex == layerIdx && other.StartFrame >= oldEnd {
+			other.StartFrame = max(0, other.StartFrame-cutFrames)
+		}
+	}
+	s.Project.Unlock()
+
+	s.SelectClip(targetID)
+	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
+	s.StatusSig.Set(fmt.Sprintf("Ripple Cut Right: removed %d frames (W)", cutFrames))
+	s.MarkDirty()
+}
+
+// RippleDeleteSelected implements `Shift+Delete` / `Shift+Backspace`:
+// deletes selected clip(s) and shifts all subsequent clips on the same layer(s) left to close every gap!
+func (s *StudioState) RippleDeleteSelected() {
+	toDelete := map[string]bool{}
+	for cid := range s.SelectedClips {
+		toDelete[cid] = true
+	}
+	if cur := s.SelectedClipSig.Peek(); cur != "" {
+		toDelete[cur] = true
+	}
+	if len(toDelete) == 0 {
+		return
+	}
+
+	s.PushUndo()
+	s.Project.Lock()
+	type delSpan struct {
+		layer int
+		end   int
+		dur   int
+	}
+	var spans []delSpan
+	kept := s.Project.Scene.Clips[:0]
+	for _, cl := range s.Project.Scene.Clips {
+		if toDelete[cl.ID] {
+			spans = append(spans, delSpan{layer: cl.LayerIndex, end: cl.EndFrame(), dur: cl.Duration})
+			continue
+		}
+		kept = append(kept, cl)
+	}
+	s.Project.Scene.Clips = kept
+
+	// Close gaps on each affected layer (process descending by end frame so multiple spans compose cleanly).
+	sort.Slice(spans, func(i, j int) bool { return spans[i].end > spans[j].end })
+	totalClosed := 0
+	for _, sp := range spans {
+		totalClosed += sp.dur
+		for _, cl := range s.Project.Scene.Clips {
+			if cl.LayerIndex == sp.layer && cl.StartFrame >= sp.end {
+				cl.StartFrame = max(0, cl.StartFrame-sp.dur)
+			}
+		}
+	}
+	s.Project.Unlock()
+
+	s.SelectedClips = map[string]bool{}
+	s.SelectedClipSig.Set("")
+	s.SelectionRevSig.Update(func(v int) int { return v + 1 })
+	s.ExpandedRevSig.Update(func(v int) int { return v + 1 })
+	s.StatusSig.Set(fmt.Sprintf("Ripple Deleted %d clip(s) · closed %d frames", len(spans), totalClosed))
+	s.MarkDirty()
+}
+
+// collectSnapTargetsLocked gathers magnetic snap frames: 0, playhead, work area, and every other clip's In/Out.
+func (s *StudioState) collectSnapTargetsLocked(exclude map[string]bool) []int {
+	targets := make([]int, 0, 16)
+	targets = append(targets, 0, s.FrameSig.Peek(), s.WorkStartSig.Peek(), s.WorkEndSig.Peek())
+	if s.Project != nil && s.Project.Scene != nil {
+		for _, cl := range s.Project.Scene.Clips {
+			if exclude != nil && exclude[cl.ID] {
+				continue
+			}
+			targets = append(targets, cl.StartFrame, cl.EndFrame())
+		}
+	}
+	return targets
+}
+
+// SnapFrameCandidate snaps a single frame (trim edge / keyframe) to the nearest magnetic target
+// within ~9 pixels on screen when TimelineSnapSig is enabled.
+func (s *StudioState) SnapFrameCandidate(frame int, zoom float32, exclude map[string]bool) (int, bool) {
+	if s.TimelineSnapSig == nil || !s.TimelineSnapSig.Peek() {
+		return frame, false
+	}
+	if zoom < 0.2 {
+		zoom = 0.2
+	}
+	thresh := max(1, int(math.Round(9.0/float64(zoom))))
+
+	s.Project.RLock()
+	targets := s.collectSnapTargetsLocked(exclude)
+	s.Project.RUnlock()
+
+	bestDist := thresh + 1
+	bestFrame := frame
+	for _, t := range targets {
+		d := absInt(frame - t)
+		if d < bestDist {
+			bestDist = d
+			bestFrame = t
+		}
+	}
+	if bestDist <= thresh {
+		return bestFrame, true
+	}
+	return frame, false
+}
+
+// SnapClipMove snaps BOTH the leading edge (start) AND trailing edge (start+dur) of a moved clip
+// against magnetic targets so clips snap flush end-to-start with zero gap!
+// Returns (snappedStart, guideFrame, didSnap).
+func (s *StudioState) SnapClipMove(desiredStart, dur int, zoom float32, exclude map[string]bool) (int, int, bool) {
+	if s.TimelineSnapSig == nil || !s.TimelineSnapSig.Peek() {
+		return desiredStart, -1, false
+	}
+	if zoom < 0.2 {
+		zoom = 0.2
+	}
+	thresh := max(1, int(math.Round(9.0/float64(zoom))))
+
+	s.Project.RLock()
+	targets := s.collectSnapTargetsLocked(exclude)
+	s.Project.RUnlock()
+
+	desiredEnd := desiredStart + dur
+	bestDist := thresh + 1
+	snappedStart := desiredStart
+	guideFrame := -1
+	for _, t := range targets {
+		if d := absInt(desiredStart - t); d < bestDist {
+			bestDist = d
+			snappedStart = t
+			guideFrame = t
+		}
+		if d := absInt(desiredEnd - t); d < bestDist {
+			bestDist = d
+			snappedStart = max(0, t-dur)
+			guideFrame = t
+		}
+	}
+	if bestDist <= thresh {
+		return snappedStart, guideFrame, true
+	}
+	return desiredStart, -1, false
 }
 
 // AlignClipInToPlayhead implements `[` key (move clip start to playhead).
@@ -1182,6 +1442,17 @@ func bindAEPRShortcuts(st *StudioState, winID WindowID) {
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyC, func() { _, _ = st.PreComposeSelected("") })
 	ui.Shortcut(0, ui.KeyV, func() { st.ToolModeSig.Set("select") })
 	ui.Shortcut(0, ui.KeyC, st.SplitClipAtPlayhead)
+	ui.Shortcut(0, ui.KeyQ, st.RippleCutLeftAtPlayhead)
+	ui.Shortcut(0, ui.KeyW, st.RippleCutRightAtPlayhead)
+	ui.Shortcut(ui.Alt, ui.KeyS, func() {
+		next := !st.TimelineSnapSig.Peek()
+		st.TimelineSnapSig.Set(next)
+		if next {
+			st.StatusSig.Set("Magnetic Snap: ON")
+		} else {
+			st.StatusSig.Set("Magnetic Snap: OFF")
+		}
+	})
 	// Reorder selected layer up/down (Ctrl+[ / Ctrl+])
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
 		st.Project.RLock()
@@ -1248,9 +1519,11 @@ func bindAEPRShortcuts(st *StudioState, winID WindowID) {
 	})
 	ui.Shortcut(0, ui.KeyBackslash, st.ZoomTimelineToFit)
 
-	// Delete selected keyframes or clip
+	// Delete selected keyframes or clip (+ Shift+Delete / Shift+Backspace for Ripple Delete!)
 	if winID != WinPatch {
 		ui.Shortcut(0, ui.KeyDelete, st.DeleteSelectedKeyframesOrClip)
 		ui.Shortcut(0, ui.KeyBackspace, st.DeleteSelectedKeyframesOrClip)
+		ui.Shortcut(ui.Shift, ui.KeyDelete, st.RippleDeleteSelected)
+		ui.Shortcut(ui.Shift, ui.KeyBackspace, st.RippleDeleteSelected)
 	}
 }

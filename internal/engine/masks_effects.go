@@ -75,9 +75,10 @@ func DefaultClipEffect(id, kind, name string) ClipEffect {
 	return ef
 }
 
-// applyClipEffects runs every enabled stacked effect sequentially on an isolated layer RGBA buffer.
+// applyClipEffects runs every enabled stacked effect sequentially on an isolated layer RGBA buffer,
+// followed by any local Studio Sub-Patch node effects attached exclusively to this layer.
 func (e *Evaluator) applyClipEffects(layerPx []byte, w, h int, ec *EvaluatedClip, state *SceneState) {
-	if len(ec.Effects) == 0 {
+	if len(ec.Effects) == 0 && len(ec.SubPatchFX) == 0 {
 		return
 	}
 	nbytes := w * h * 4
@@ -192,6 +193,9 @@ func (e *Evaluator) applyClipEffects(layerPx []byte, w, h int, ec *EvaluatedClip
 				e.Pool.Release(tmp)
 			}
 		}
+	}
+	for _, sfx := range ec.SubPatchFX {
+		renderNodeFXPass(e.Pool, layerPx[:nbytes], w, h, sfx, state.TimeSeconds)
 	}
 }
 

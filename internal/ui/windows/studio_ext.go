@@ -141,26 +141,75 @@ func (s *StudioState) ScanGlobalOFXAsync() {
 			})
 		}
 		apply := func() {
-			seen := map[string]bool{}
-			for _, it := range s.Plugins.Items {
-				seen[it.ID] = true
-			}
 			for _, ef := range effects {
 				if ef.ID != "" {
 					s.ofxManifestCache[ef.ID] = ef
 				}
 			}
-			added := 0
-			for _, it := range discovered {
-				if !seen[it.ID] {
-					s.Plugins.Items = append(s.Plugins.Items, it)
-					seen[it.ID] = true
-					added++
-				}
-			}
+			s.ofxEffects = discovered
+			prev := len(s.Plugins.Items)
+			s.mergeDiscoveredPluginsLocked()
+			added := len(s.Plugins.Items) - prev
 			if added > 0 {
 				s.PluginRevSig.Update(func(v int) int { return v + 1 })
 				s.StatusSig.Set(fmt.Sprintf("Discovered %d system OpenFX plugins", added))
+			}
+		}
+		if s.Manager != nil {
+			s.Manager.RunOnMainAsync(apply)
+		} else {
+			apply()
+		}
+	}()
+}
+
+// ScanEffectCraftAsync invokes ec-helper.exe `scan` in the background (hidden console + Job Object)
+// to auto-discover all bundled pure-Rust CC effects without inflating the Go binary.
+func (s *StudioState) ScanEffectCraftAsync() {
+	go func() {
+		w := ipc.NewFXWorker("ec-catalog-scanner", ipc.HelperEC, "")
+		if err := w.Start(context.Background()); err != nil {
+			return
+		}
+		defer w.Close()
+		st, _, _ := w.State()
+		if st != ipc.StateRunning {
+			return
+		}
+		effects, err := w.Scan()
+		if err != nil || len(effects) == 0 {
+			return
+		}
+		var discovered []plugins.Extension
+		for _, ef := range effects {
+			cat := strings.TrimSpace(ef.Category)
+			if cat == "" {
+				cat = "CC · Effects"
+			} else {
+				cat = "CC · " + cat
+			}
+			discovered = append(discovered, plugins.Extension{
+				ID:          "ec:" + ef.ID,
+				Name:        ef.Name,
+				Kind:        plugins.ExtEC,
+				Category:    cat,
+				Path:        "ec:" + ef.ID,
+				Description: ef.ID,
+			})
+		}
+		apply := func() {
+			for _, ef := range effects {
+				if ef.ID != "" {
+					s.ofxManifestCache[ef.ID] = ef
+				}
+			}
+			s.ecEffects = discovered
+			prev := len(s.Plugins.Items)
+			s.mergeDiscoveredPluginsLocked()
+			added := len(s.Plugins.Items) - prev
+			if added > 0 {
+				s.PluginRevSig.Update(func(v int) int { return v + 1 })
+				s.StatusSig.Set(fmt.Sprintf("Loaded %d CC effects", added))
 			}
 		}
 		if s.Manager != nil {
